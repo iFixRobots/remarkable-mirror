@@ -10,52 +10,31 @@ private struct WalkthroughStep {
 private let walkthroughSteps: [WalkthroughStep] = [
     WalkthroughStep(
         symbol: "externaldrive.badge.checkmark",
-        title: "Back up your tablet",
-        message: "Mirror copies every document to this Mac before the " +
-            "reset erases them.",
+        title: "Back up your tablet first",
+        message: "Turning on Developer Mode factory-resets the tablet. Back up your notebooks to this Mac before starting.",
         checklist: [
-            "On the tablet, turn on Settings > Storage > USB web interface.",
-            "Connect the tablet to this Mac with a USB\u{2011}C cable.",
-            "Click Back Up Tablet.",
+            "On the tablet: Settings > Storage > USB web interface (on).",
+            "Plug in a data-capable USB\u{2011}C cable, then click Back Up Tablet.",
         ]
     ),
     WalkthroughStep(
         symbol: "hammer",
-        title: "Enable Developer Mode",
-        message: "On the tablet, open Settings > General > Software > Advanced " +
-            "and turn on Developer Mode. This factory-resets the tablet."
-    ),
-    WalkthroughStep(
-        symbol: "arrow.clockwise",
-        title: "Set the tablet up again",
-        message: "Sign in, reconnect Wi\u{2011}Fi, and wait for your documents to " +
-            "restore. Skip any software update it offers for now."
-    ),
-    WalkthroughStep(
-        symbol: "lock.open",
-        title: "Unlock it once",
-        message: "After the tablet restarts, unlock it one time so USB\u{2011}C " +
-            "data is available."
-    ),
-    WalkthroughStep(
-        symbol: "network",
-        title: "Turn on the USB web interface",
-        message: "On the tablet, turn Settings > Storage > USB web " +
-            "interface back on. The reset switched it off."
-    ),
-    WalkthroughStep(
-        symbol: "key",
-        title: "Find the one-time password",
-        message: "It is shown under Settings > General > Help > About > " +
-            "Copyrights and Licenses. Mirror asks for it once and never saves it."
+        title: "Enable Developer Mode & USB interface",
+        message: "Prepare the tablet once so this Mac can verify and pair safely:",
+        checklist: [
+            "Settings > General > Software > Advanced > Developer Mode (on).",
+            "After it restarts, sign in and reconnect Wi\u{2011}Fi.",
+            "Unlock the tablet screen once so USB\u{2011}C data becomes active.",
+            "Turn Settings > Storage > USB web interface back on.",
+        ]
     ),
     WalkthroughStep(
         symbol: "cable.connector",
-        title: "Connect USB\u{2011}C",
-        message: "Plug the tablet directly into this Mac with a data-capable " +
-            "USB\u{2011}C cable. Wake it and unlock it, then start setup. " +
-            "If the tablet was set up before, Mirror verifies it and " +
-            "reinstalls nothing."
+        title: "Connect USB\u{2011}C and pair",
+        message: "Keep the unlocked tablet connected directly via USB\u{2011}C. You’ll need the one-time password under Settings > General > Help > About > Copyrights and Licenses.",
+        checklist: [
+            "If this tablet was already set up earlier, Mirror verifies it and skips reinstalling.",
+        ]
     ),
 ]
 
@@ -71,6 +50,7 @@ struct SetupWalkthroughCard: View {
 
     @State private var stepIndex = 0
     @State private var backupPhase: BackupPhase = .idle
+    @State private var backupTask: Task<Void, Never>?
 
     private var step: WalkthroughStep { walkthroughSteps[stepIndex] }
     private var isLastStep: Bool { stepIndex == walkthroughSteps.count - 1 }
@@ -113,8 +93,16 @@ struct SetupWalkthroughCard: View {
     }
 
     private func runBackup() {
+        guard backupTask == nil else { return }
         backupPhase = .running(completed: 0, total: 0)
-        Task {
+        model.isBackupInProgress = true
+        backupTask = Task {
+            defer {
+                Task { @MainActor in
+                    backupTask = nil
+                    model.isBackupInProgress = false
+                }
+            }
             do {
                 let result = try await TabletBackupService().backUpAllDocuments { progress in
                     Task { @MainActor in
@@ -130,12 +118,20 @@ struct SetupWalkthroughCard: View {
                         folder: result.destination.path
                     )
                 }
+            } catch is CancellationError {
+                await MainActor.run {
+                    backupPhase = .idle
+                }
             } catch {
                 await MainActor.run {
                     backupPhase = .failed(error.localizedDescription)
                 }
             }
         }
+    }
+
+    private func cancelBackup() {
+        backupTask?.cancel()
     }
 
     var body: some View {
@@ -194,9 +190,13 @@ struct SetupWalkthroughCard: View {
 
             HStack(spacing: 8) {
                 if stepIndex > 0 {
-                    Button("Back") { stepIndex -= 1 }
-                        .buttonStyle(.bordered)
-                        .accessibilityLabel("Previous setup step")
+                    Button("Back") {
+                        stepIndex -= 1
+                        model.walkthroughStepIndex = stepIndex
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(backupIsRunning)
+                    .accessibilityLabel("Previous setup step")
                 }
 
                 Spacer(minLength: 0)
@@ -209,37 +209,47 @@ struct SetupWalkthroughCard: View {
                     .tint(MirrorPalette.accent)
                     .disabled(!model.recoveryActionIsEnabled(.setup))
                     .accessibilityLabel("Start reMarkable setup")
-                } else if isBackupStep, !backupIsFinished {
-                    Button("Skip") { stepIndex += 1 }
+                } else if isBackupStep, backupIsRunning {
+                    Button("Cancel Backup") { cancelBackup() }
                         .buttonStyle(.bordered)
-                        .disabled(backupIsRunning)
-                        .accessibilityLabel("Skip the backup")
+                        .accessibilityLabel("Cancel the backup")
+                } else if isBackupStep, !backupIsFinished {
+                    Button("Skip Backup") {
+                        stepIndex += 1
+                        model.walkthroughStepIndex = stepIndex
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Skip the backup")
 
                     Button("Back Up Tablet") { runBackup() }
                         .buttonStyle(.borderedProminent)
                         .tint(MirrorPalette.accent)
-                        .disabled(backupIsRunning)
                         .accessibilityLabel("Back up the tablet now")
                 } else {
-                    Button("Continue") { stepIndex += 1 }
-                        .buttonStyle(.borderedProminent)
-                        .tint(MirrorPalette.accent)
-                        .accessibilityLabel("Next setup step")
+                    Button("Continue") {
+                        stepIndex += 1
+                        model.walkthroughStepIndex = stepIndex
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(MirrorPalette.accent)
+                    .accessibilityLabel("Next setup step")
                 }
             }
 
             if !isLastStep {
                 HStack(spacing: 8) {
-                    Text("Tablet already prepared?")
+                    Text("Developer Mode already enabled?")
                         .font(.system(size: 12))
                         .foregroundStyle(MirrorPalette.muted)
 
-                    Button("Skip Ahead") {
+                    Button("Skip to Connect") {
                         stepIndex = walkthroughSteps.count - 1
+                        model.walkthroughStepIndex = stepIndex
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .accessibilityLabel("Skip to the final setup step")
+                    .disabled(backupIsRunning)
+                    .accessibilityLabel("Skip ahead to connect and pair")
                 }
             }
         }
@@ -256,5 +266,14 @@ struct SetupWalkthroughCard: View {
                 .stroke(MirrorPalette.border, lineWidth: 1)
         }
         .accessibilityElement(children: .contain)
+        .onAppear {
+            let clamped = min(max(model.walkthroughStepIndex, 0), walkthroughSteps.count - 1)
+            stepIndex = clamped
+        }
+        .onDisappear {
+            backupTask?.cancel()
+            backupTask = nil
+            model.isBackupInProgress = false
+        }
     }
 }

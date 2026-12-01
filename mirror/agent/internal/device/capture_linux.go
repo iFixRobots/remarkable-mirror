@@ -347,6 +347,9 @@ func inspectTransport() Transport {
 		addresses, _ := iface.Addrs()
 		for _, address := range addresses {
 			entry.Addresses = append(entry.Addresses, address.String())
+			if !entry.Up {
+				continue
+			}
 			ip, _, err := net.ParseCIDR(address.String())
 			if err != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 				continue
@@ -432,6 +435,18 @@ func classifyListener(address string) string {
 		return "usb"
 	case address == "127.0.0.1" || address == "00000000000000000000000001000000":
 		return "loopback"
+	case len(address) == 32:
+		if strings.HasPrefix(address, "0000000000000000ffff0000") {
+			// /proc/net/tcp6 stores IPv4-mapped IPv6 addresses in little-endian
+			// 32-bit words; decode the trailing 8 hex chars as an IPv4 address.
+			ipv4 := decodeProcAddress(address[24:32], "ipv4")
+			return classifyListener(ipv4)
+		}
+		if strings.HasPrefix(address, "80fe") {
+			// Link-local fe80:: listeners are not routable Wi-Fi endpoints.
+			return "link-local"
+		}
+		return "wifi"
 	default:
 		return "wifi"
 	}

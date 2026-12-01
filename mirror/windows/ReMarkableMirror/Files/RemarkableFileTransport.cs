@@ -18,8 +18,8 @@ public sealed class RemarkableFileTransport : IAsyncDisposable
     private static readonly TimeSpan UploadResponseTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan UploadResponseBodyTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan UploadReconciliationTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan DownloadResponseHeaderTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan DownloadReadIdleTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan DownloadResponseHeaderTimeout = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan DownloadReadIdleTimeout = TimeSpan.FromSeconds(120);
     private static readonly HashSet<char> InvalidWindowsFileNameCharacters =
         Path.GetInvalidFileNameChars().ToHashSet();
     private static readonly HashSet<string> ReservedWindowsFileNames = new(
@@ -147,8 +147,9 @@ public sealed class RemarkableFileTransport : IAsyncDisposable
             $"multipart/form-data; boundary={boundary}");
         using var fileContent = new StreamContent(source);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue(upload.ContentType);
-        multipart.Add(fileContent, "file", upload.FileName);
-        StockUploadMultipartHeaders.Normalize(fileContent);
+        var safeFileName = StockUploadMultipartHeaders.SanitizeFileName(upload.FileName);
+        multipart.Add(fileContent, "file", safeFileName);
+        StockUploadMultipartHeaders.Normalize(fileContent, safeFileName);
         using var request = CreateRequest(HttpMethod.Post, "upload");
         request.Content = multipart;
 
@@ -249,33 +250,55 @@ public sealed class RemarkableFileTransport : IAsyncDisposable
         string destinationFolderId,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        IReadOnlyList<RemarkableLibraryItem> after;
-        using var reconciliationCancellation =
-            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        reconciliationCancellation.CancelAfter(UploadReconciliationTimeout);
-        try
+        RemarkableLibraryItem? resolved = null;
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            after = await ListCoreAsync(
-                    destinationFolderId,
-                    reconciliationCancellation.Token)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception) when (
-            exception is FileTransferException or HttpRequestException or IOException or JsonException or OperationCanceledException)
-        {
-            throw new FileTransferException(
-                FileTransferFailure.AmbiguousResult,
-                "The tablet accepted the upload, but its new document could not be identified. Refresh before retrying.",
-                exception);
+            cancellationToken.ThrowIfCancellationRequested();
+            IReadOnlyList<RemarkableLibraryItem> after;
+            using var reconciliationCancellation =
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            reconciliationCancellation.CancelAfter(UploadReconciliationTimeout);
+            try
+            {
+                after = await ListCoreAsync(
+                        destinationFolderId,
+                        reconciliationCancellation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is FileTransferException or HttpRequestException or IOException or JsonException or OperationCanceledException)
+            {
+                if (attempt < 2)
+                {
+                    await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                throw new FileTransferException(
+                    FileTransferFailure.AmbiguousResult,
+                    "The tablet accepted the upload, but its new document could not be identified. Refresh before retrying.",
+                    exception);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                resolved = ResolveUploadedItem(before, after, destinationFolderId);
+                break;
+            }
+            catch (FileTransferException) when (attempt < 2)
+            {
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        var uploadedItem = ResolveUploadedItem(before, after, destinationFolderId);
+        var uploadedItem = resolved
+            ?? throw new FileTransferException(
+                FileTransferFailure.AmbiguousResult,
+                "The tablet accepted the upload, but its new document could not be identified. Refresh before retrying.");
         return new RemarkableUploadResult(
             sourceFileName,
             destinationFolderId,

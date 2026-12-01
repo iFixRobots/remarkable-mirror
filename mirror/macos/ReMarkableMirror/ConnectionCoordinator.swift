@@ -496,8 +496,9 @@ actor ConnectionCoordinator {
 
         do {
             try await stopActiveWork()
-            try await keychainSecretStore.deleteAllWakeTokens()
+            try? await keychainSecretStore.deleteAllWakeTokens()
             try await profileStore.resetLocalSetup()
+            inputRestorationIsUncertain = false
             manualStep = .none
         } catch {
             isStoppingActiveWork = false
@@ -522,6 +523,21 @@ actor ConnectionCoordinator {
             return false
         }
 
+        let manualWiFi: ManualWiFiConnection?
+        switch target {
+        case .usb:
+            manualWiFi = nil
+        case let .wifi(host):
+            guard TabletWiFiPairingProbe.isGlobalIPv4Host(host),
+                  let context = try? monitorServices.currentWiFiSessionContext() else {
+                return false
+            }
+            manualWiFi = ManualWiFiConnection(
+                host: host,
+                context: context
+            )
+        }
+
         let route = target.route
         let connectionDeadline = monitorServices.monotonicNow() +
             Self.initialConnectionRecoveryLimit
@@ -541,24 +557,6 @@ actor ConnectionCoordinator {
             return false
         }
 
-        let manualWiFi: ManualWiFiConnection?
-        switch target {
-        case .usb:
-            manualWiFi = nil
-        case let .wifi(host):
-            guard TabletWiFiPairingProbe.isGlobalIPv4Host(host),
-                  let context = try? monitorServices.currentWiFiSessionContext() else {
-                manualInitialConnectionDeadline = nil
-                isStoppingActiveWork = false
-                manualStep = .chooseConnection
-                await publishApplication(.offline)
-                return true
-            }
-            manualWiFi = ManualWiFiConnection(
-                host: host,
-                context: context
-            )
-        }
         manualStep = route == .usb ? .connectUSB : .connectWiFi
         let started = await beginMonitoring(
             profile: profile,
@@ -947,9 +945,13 @@ actor ConnectionCoordinator {
                         failure: failure
                     )
                 case .keyAuthorizationFailed(.invalidPassword),
+                     .keyAuthorizationFailed(.authorizationRejected),
                      .keyAuthorizationFailed(.busy):
                     return disposition.requiringPassword()
-                case .keyAuthorizationFailed(.invalidPublicKey),
+                case .keyAuthorizationFailed(.unsupportedTablet):
+                    return disposition.withManualEvidence(.unsupportedTabletModel)
+                case .keyAuthorizationFailed(.hostKeyMismatch),
+                     .keyAuthorizationFailed(.invalidPublicKey),
                      .keyAuthorizationFailed(.invalidCredentialPath),
                      .keyAuthorizationFailed(.scriptUnavailable),
                      .keyAuthorizationFailed(.openSSHUnavailable),
@@ -1018,13 +1020,22 @@ actor ConnectionCoordinator {
             case let .retryRequired(retry):
                 await diagnostics.recordPairingFailure(retry)
                 let disposition = Self.disposition(for: result)
-                if case let .prerequisiteInstallFailed(failure) = retry.failure {
+                switch retry.failure {
+                case let .prerequisiteInstallFailed(failure):
                     return Self.pendingPrerequisiteFailureDisposition(
                         disposition,
                         failure: failure
                     )
+                case .keyAuthorizationFailed(.hostKeyMismatch),
+                     .keyAuthorizationFailed(
+                        .keyVerificationFailed(.hostKeyRejected)
+                     ):
+                    return disposition.requiringProfileAttention()
+                case .keyAuthorizationFailed(.unsupportedTablet):
+                    return disposition.withManualEvidence(.unsupportedTabletModel)
+                default:
+                    return disposition.requiringAuthorizationCheck()
                 }
-                return disposition.requiringAuthorizationCheck()
             }
 
         case .repairUSB:
@@ -1403,7 +1414,7 @@ actor ConnectionCoordinator {
         guard isCurrentPairingOperation(id), !Task.isCancelled else { return }
         let result = await pairingPreparer.prepare()
         Self.setupLog.error(
-            "pairing prepare result=\(String(describing: result), privacy: .public)"
+            "pairing prepare finished"
         )
         guard isCurrentPairingOperation(id), !Task.isCancelled, !isShuttingDown else {
             return
@@ -1416,6 +1427,9 @@ actor ConnectionCoordinator {
         case .accessoryApprovalRequired:
             await diagnostics.record(.usbAccessoryApprovalRequired)
             await publishApplication(.usbAccessoryApprovalRequired)
+        case .localNetworkPermissionRequired:
+            await diagnostics.record(.localNetworkPermissionRequired)
+            await publishApplication(.localNetworkPermissionRequired)
         case .unsafeUSBRoute:
             await diagnostics.record(.usbRouteUnsafe)
             await publishApplication(.setupUnsafeUSBRoute)
@@ -2976,7 +2990,7 @@ actor ConnectionCoordinator {
     private func finishFrameOperation(
         id: UUID,
         generation: GenerationID,
-        termination _: RMM1FrameStreamTermination
+        termination: RMM1FrameStreamTermination
     ) async {
         guard isCurrentFrameOperation(id: id, generation: generation),
               let operation = frameOperation else {
@@ -2986,6 +3000,25 @@ actor ConnectionCoordinator {
         operation.inputMonitorTask?.cancel()
 
         guard activeRouteGeneration == generation, !isShuttingDown else {
+            return
+        }
+
+        let failedReasonably = termination != .cancelled
+        if failedReasonably {
+            await diagnostics.record(.displayOrInputFailed)
+        }
+
+        if let inputSession = operation.inputSession {
+            _ = await closeInputSession(inputSession)
+        }
+
+        guard isCurrentFrameOperation(id: id, generation: generation) else {
+            return
+        }
+        frameOperation = nil
+
+        if failedReasonably {
+            await retireActiveRouteAndPublish(.attention)
             return
         }
 
@@ -3000,15 +3033,6 @@ actor ConnectionCoordinator {
                 generation: generation
             )
         }
-
-        if let inputSession = operation.inputSession {
-            _ = await closeInputSession(inputSession)
-        }
-
-        guard isCurrentFrameOperation(id: id, generation: generation) else {
-            return
-        }
-        frameOperation = nil
 
         await lifecycle?.request(.none)
     }
@@ -3057,10 +3081,8 @@ actor ConnectionCoordinator {
         }
 
         frameOperation?.isStopping = true
-        reserveManualSessionRetirement(generation: generation)
-        frameGeneration = nil
-        inputGeneration = nil
         if let failure {
+            await diagnostics.record(.displayOrInputFailed)
             await recordUncertainInputRestorationIfNeeded(failure)
             guard isCurrentInputOperation(
                 operationID: operationID,
@@ -3069,7 +3091,14 @@ actor ConnectionCoordinator {
             ) else {
                 return
             }
+            frameGeneration = nil
+            inputGeneration = nil
+            await retireActiveRouteAndPublish(.attention)
+            return
         }
+        reserveManualSessionRetirement(generation: generation)
+        frameGeneration = nil
+        inputGeneration = nil
         if let route = activeRoute {
             await publish(
                 evidence: .transportReady(route),
@@ -3189,7 +3218,7 @@ actor ConnectionCoordinator {
         generation: GenerationID,
         tunnel: FilesSSHTunnel,
         client: RemarkableFilesClient,
-        allowsOwnerlessInitialProbe: Bool = true
+        allowsOwnerlessInitialProbe: Bool = false
     ) -> FilesCapability {
         let ownerRequest = currentFilesPaneOwnerRequest(for: generation)
         let id = UUID()

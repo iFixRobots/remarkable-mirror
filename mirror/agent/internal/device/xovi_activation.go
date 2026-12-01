@@ -53,6 +53,15 @@ func newXoviActivationStatus(attempt, outcome, errorCode string) XoviActivationS
 	}
 }
 
+func dropInPathsContains(dropInText, expectedPath string) bool {
+	for _, field := range strings.Fields(dropInText) {
+		if field == expectedPath {
+			return true
+		}
+	}
+	return false
+}
+
 func validateXoviAttempt(attempt string) error {
 	if len(attempt) != 32 {
 		return codedError{code: "xovi_activation_attempt_invalid"}

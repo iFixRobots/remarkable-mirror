@@ -87,7 +87,7 @@ public sealed class SshRoute
             "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=yes",
             "-o", "HostKeyAlgorithms=ssh-ed25519",
-            "-o", $"UserKnownHostsFile={KnownHostsFile}",
+            "-o", $"UserKnownHostsFile={QuoteOptionPath(KnownHostsFile)}",
             "-o", "GlobalKnownHostsFile=NUL",
             "-o", $"HostKeyAlias={HostKeyAlias}",
             "-o", "UpdateHostKeys=no",
@@ -148,6 +148,11 @@ public sealed class SshRoute
             : FilesTargetHost;
         return $"127.0.0.1:{localPort}:{target}:{FilesTargetPort}";
     }
+
+    internal static string QuoteOptionPath(string path) =>
+        path.Any(static c => char.IsWhiteSpace(c))
+            ? $"\"{path}\""
+            : path;
 
     private static string ValidateHost(string host, string parameterName)
     {

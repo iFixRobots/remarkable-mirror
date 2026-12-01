@@ -15,8 +15,9 @@ pen, screenshots, and Files.
 
 All versions and their SHA-256 checksums are on the [releases page](https://github.com/iFixRobots/remarkable-mirror/releases).
 
-Windows also needs [PowerShell 7.5 or newer](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)
-and the Windows **OpenSSH Client** optional feature.
+Windows also needs the Windows **OpenSSH Client** optional feature. If it is
+not enabled yet, Mirror shows an **Open Optional Features…** button during
+setup.
 
 macOS blocks the first launch because the app is not notarized: click
 **Done** (not Move to Trash), open **System Settings > Privacy & Security**,
@@ -40,24 +41,27 @@ and click **Start Setup**. Mirror checks the existing setup and takes you to
 For a new tablet setup:
 
 1. Download Mirror before changing anything on the tablet.
-2. Open Mirror and click **Start Setup**. The walkthrough guides everything
-   from here, starting with a USB-C backup of the tablet's documents before
-   anything is erased.
-3. Enable [Developer Mode](https://developer.remarkable.com/documentation/developer-mode)
-   when the walkthrough says so. This factory-resets the tablet.
-4. Sign in again, reconnect Wi-Fi, skip any software update it offers, unlock
-   the tablet once, and turn **Settings > Storage > USB web interface** back
-   on.
-5. Connect the tablet directly to the computer with a data-capable USB-C
-   cable and continue the walkthrough.
-6. Enter the one-time Developer Mode password when Mirror asks for it, and
-   click **Allow** when macOS asks to let Mirror find devices on the local
-   network.
-7. Choose **Connect USB-C** or **Connect Wi-Fi**. To put backed-up
+2. Open Mirror. Its 3-step walkthrough guides everything:
+   - **Step 1 — Back up your tablet first:** turn on **Settings > Storage >
+     USB web interface**, connect the cable, and click **Back Up Tablet** (you
+     can **Cancel Backup** or **Skip Backup** at any time; if Developer Mode
+     is already enabled, click **Skip to Connect**).
+   - **Step 2 — Enable Developer Mode & USB interface:** turn on
+     [Developer Mode](https://developer.remarkable.com/documentation/developer-mode)
+     (this factory-resets the tablet), sign in, reconnect Wi-Fi, skip any
+     offered software update, unlock once, and turn **Settings > Storage >
+     USB web interface** back on.
+   - **Step 3 — Connect USB-C and pair:** keep the unlocked tablet connected
+     directly over USB-C and click **Start Setup**.
+3. Enter the one-time Developer Mode password shown under **Settings > General >
+   Help > About > Copyrights and Licenses** (with a show/hide reveal toggle).
+   On macOS, click **Allow** when asked for Local Network access (or use **Open
+   Privacy Settings** if denied earlier).
+4. Choose **Connect USB-C** or **Connect Wi-Fi**. To put backed-up
    documents back, use **Connection > Restore Backup…**.
 
 That is the whole setup. You do not need to copy SSH keys, run tablet commands,
-or paste a PowerShell script.
+or install PowerShell.
 
 ## What it does
 

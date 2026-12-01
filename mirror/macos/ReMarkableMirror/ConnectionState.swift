@@ -20,6 +20,8 @@ enum RecoveryAction: String, Hashable, Sendable {
     case connectUSB
     case connectWiFi
     case cancelWiFiAddress
+    case copyDiagnostics
+    case openLocalNetworkSettings
 }
 
 struct RecoveryCardAction: Equatable, Identifiable, Sendable {
@@ -114,6 +116,18 @@ struct RecoveryCardAction: Equatable, Identifiable, Sendable {
         accessibilityLabel: "Cancel Wi‑Fi connection",
         isPrimary: false
     )
+    static let copyDiagnostics = RecoveryCardAction(
+        action: .copyDiagnostics,
+        label: "Copy Diagnostics",
+        accessibilityLabel: "Copy connection diagnostics to Clipboard",
+        isPrimary: false
+    )
+    static let openLocalNetworkSettings = RecoveryCardAction(
+        action: .openLocalNetworkSettings,
+        label: "Open Privacy Settings",
+        accessibilityLabel: "Open macOS Local Network privacy settings",
+        isPrimary: true
+    )
 }
 
 struct RecoveryCardContent: Equatable, Sendable {
@@ -181,12 +195,14 @@ enum ConnectionPresentationState: Equatable, Sendable {
     case setupWaitingForUSB
     case setupUnsafeUSBRoute
     case usbAccessoryApprovalRequired
+    case localNetworkPermissionRequired
     case setupWaitingForWakeAndUnlock
     case setupAttention
     case setupPackageAttention(String)
     case xoviAttention
     case tabletInstallAttention(String)
     case unsupportedTabletSoftware
+    case unsupportedTabletModel
     case awaitingTabletAuthorization
     case awaitingTabletAuthorizationCheck(String?)
     case awaitingWiFiVerification
@@ -218,10 +234,12 @@ enum ConnectionPresentationState: Equatable, Sendable {
              .awaitingTabletAuthorizationCheck, .awaitingWiFiVerification: "Setup"
         case .setupUnsafeUSBRoute: "USB needed"
         case .usbAccessoryApprovalRequired: "USB blocked"
+        case .localNetworkPermissionRequired: "Permission needed"
         case .connecting: "Connecting"
         case .transportReady: "Preparing"
         case .setupAttention, .setupPackageAttention, .xoviAttention,
              .tabletInstallAttention, .unsupportedTabletSoftware,
+             .unsupportedTabletModel,
              .profileAttention,
              .attention: "Attention"
         case .readyToConnect, .offline: "Disconnected"
@@ -244,7 +262,8 @@ enum ConnectionPresentationState: Equatable, Sendable {
              .setupWaitingForWakeAndUnlock, .awaitingWiFiVerification:
             .gray
         case .setupInProgress, .setupRetrying, .setupUnsafeUSBRoute,
-             .usbAccessoryApprovalRequired, .awaitingTabletAuthorization,
+             .usbAccessoryApprovalRequired, .localNetworkPermissionRequired,
+             .awaitingTabletAuthorization,
              .awaitingTabletAuthorizationCheck,
              .waking, .connecting, .transportReady:
             .amber
@@ -252,6 +271,7 @@ enum ConnectionPresentationState: Equatable, Sendable {
             .amber
         case .setupAttention, .setupPackageAttention, .xoviAttention,
              .tabletInstallAttention, .unsupportedTabletSoftware,
+             .unsupportedTabletModel,
              .profileAttention, .attention, .repair:
             .red
         }
@@ -317,6 +337,14 @@ enum ConnectionPresentationState: Equatable, Sendable {
                 showsProgress: false,
                 actions: [.retrySetup]
             )
+        case .localNetworkPermissionRequired:
+            RecoveryCardContent(
+                symbol: "network.badge.shield.half.filled",
+                title: "Allow Local Network access",
+                message: "macOS blocked Mirror from reaching the tablet over local networking. Open System Settings → Privacy & Security → Local Network, allow reMarkable Mirror, then try again.",
+                showsProgress: false,
+                actions: [.openLocalNetworkSettings, .retrySetup, .cancelSetup]
+            )
         case .setupWaitingForWakeAndUnlock:
             RecoveryCardContent(
                 symbol: "power",
@@ -331,7 +359,7 @@ enum ConnectionPresentationState: Equatable, Sendable {
                 title: "Setup couldn’t finish",
                 message: "Nothing changed on the tablet. Keep it unlocked and connected with USB‑C, then retry.",
                 showsProgress: false,
-                actions: [.retrySetup]
+                actions: [.retrySetup, .copyDiagnostics]
             )
         case let .setupPackageAttention(failureDescription):
             RecoveryCardContent(
@@ -339,7 +367,7 @@ enum ConnectionPresentationState: Equatable, Sendable {
                 title: "Tablet setup can't run",
                 message: "Mirror stopped while \(failureDescription). Quit Mirror and install a complete build before trying again.",
                 showsProgress: false,
-                actions: []
+                actions: [.copyDiagnostics]
             )
         case .xoviAttention:
             RecoveryCardContent(
@@ -347,7 +375,7 @@ enum ConnectionPresentationState: Equatable, Sendable {
                 title: "Existing Xovi setup needs attention",
                 message: "Mirror found an unknown or incompatible Xovi installation and did not overwrite it. Reconcile that owner-managed setup before trying again.",
                 showsProgress: false,
-                actions: []
+                actions: [.copyDiagnostics]
             )
         case let .tabletInstallAttention(failureDescription):
             RecoveryCardContent(
@@ -355,15 +383,23 @@ enum ConnectionPresentationState: Equatable, Sendable {
                 title: "Existing tablet setup needs attention",
                 message: "Mirror stopped while \(failureDescription) and did not replace the unsafe path. Reconcile that existing tablet setup before trying again.",
                 showsProgress: false,
-                actions: []
+                actions: [.copyDiagnostics]
             )
         case .unsupportedTabletSoftware:
             RecoveryCardContent(
                 symbol: "exclamationmark.triangle",
                 title: "Tablet software isn't supported for setup",
-                message: "This tablet's software version hasn't been set up by this Mirror build before. Copy the connection diagnostics from the Help menu and open an issue or PR so support can be added.",
+                message: "This tablet's software version hasn't been set up by this Mirror build before. Copy the connection diagnostics from below and open an issue or PR so support can be added.",
                 showsProgress: false,
-                actions: []
+                actions: [.copyDiagnostics]
+            )
+        case .unsupportedTabletModel:
+            RecoveryCardContent(
+                symbol: "ipad.slash",
+                title: "Unsupported reMarkable model",
+                message: "This build of Mirror supports the reMarkable Paper Pro Move only and made no changes on this tablet.",
+                showsProgress: false,
+                actions: [.copyDiagnostics]
             )
         case .awaitingTabletAuthorization:
             RecoveryCardContent(
@@ -542,12 +578,14 @@ enum ConnectionEvidence: Equatable, Sendable {
     case setupWaitingForUSB
     case setupUnsafeUSBRoute
     case usbAccessoryApprovalRequired
+    case localNetworkPermissionRequired
     case setupWaitingForWakeAndUnlock
     case setupAttention
     case setupPackageAttention(String)
     case xoviAttention
     case tabletInstallAttention(String)
     case unsupportedTabletSoftware
+    case unsupportedTabletModel
     case awaitingTabletAuthorization
     case awaitingTabletAuthorizationCheck(String?)
     case awaitingWiFiVerification
@@ -654,6 +692,7 @@ enum ConnectionPublicationGate {
         case .setupWaitingForUSB: .setupWaitingForUSB
         case .setupUnsafeUSBRoute: .setupUnsafeUSBRoute
         case .usbAccessoryApprovalRequired: .usbAccessoryApprovalRequired
+        case .localNetworkPermissionRequired: .localNetworkPermissionRequired
         case .setupWaitingForWakeAndUnlock: .setupWaitingForWakeAndUnlock
         case .setupAttention: .setupAttention
         case let .setupPackageAttention(failureDescription):
@@ -662,6 +701,7 @@ enum ConnectionPublicationGate {
         case let .tabletInstallAttention(failureDescription):
             .tabletInstallAttention(failureDescription)
         case .unsupportedTabletSoftware: .unsupportedTabletSoftware
+        case .unsupportedTabletModel: .unsupportedTabletModel
         case .awaitingTabletAuthorization: .awaitingTabletAuthorization
         case let .awaitingTabletAuthorizationCheck(failureDescription):
             .awaitingTabletAuthorizationCheck(failureDescription)

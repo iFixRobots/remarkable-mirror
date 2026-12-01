@@ -378,7 +378,7 @@ else
     exit 1
 fi
 
-work_directory=$(mktemp -d "${TMPDIR%/}/remarkable-mirror-package.XXXXXX")
+work_directory=$(mktemp -d "${${TMPDIR:-/tmp}%/}/remarkable-mirror-package.XXXXXX")
 trap 'rm -rf -- "${work_directory}"' EXIT
 staged_app=${work_directory}/${app_path:t}
 ditto "${app_path}" "${staged_app}"

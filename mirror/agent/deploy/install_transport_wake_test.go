@@ -333,3 +333,117 @@ func extractShellFunction(t *testing.T, source, name string) string {
 	t.Fatalf("installer function %s is unterminated", name)
 	return ""
 }
+
+func TestFirstTimeRollbackUnderSetPlusEHandlesEmptyEnableStateAndPreservesUnexpectedSymlink(t *testing.T) {
+	installer, err := os.ReadFile("install-transport-wake.sh")
+	if err != nil {
+		t.Fatalf("read installer: %v", err)
+	}
+	shell, err := resolvePOSIXTestShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var functions strings.Builder
+	for _, name := range []string{
+		"release_installer_wake_lock",
+		"current_status_is_healthy",
+		"legacy_status_is_healthy",
+		"wait_for_healthy_status",
+		"persistent_enablement_is_exact",
+		"validate_persistent_enablement_path",
+		"remove_persistent_enablement",
+		"restore_anchor",
+		"cleanup_install_transaction",
+		"rollback_install_transaction",
+	} {
+		functions.WriteString(extractShellFunction(t, string(installer), name))
+		functions.WriteByte('\n')
+	}
+
+	testRoot := t.TempDir()
+	statusPath := filepath.Join(testRoot, "run", "rmmirror-transport-wake.json")
+	if err := os.MkdirAll(filepath.Dir(statusPath), 0o755); err != nil {
+		t.Fatalf("create status directory: %v", err)
+	}
+
+	harness := functions.String() + `
+test_root=$RMMIRROR_TEST_ROOT
+status_path=$RMMIRROR_TEST_STATUS
+binary_anchor=$test_root/usr/libexec/rmmirror-transport-wake
+unit_anchor=$test_root/usr/lib/systemd/system/rmmirror-transport-wake.service
+sleep_guard_directory=$test_root/usr/lib/systemd/system/systemd-suspend-then-hibernate.service.d
+sleep_guard_anchor=$sleep_guard_directory/50-rmmirror-usb-carrier.conf
+persistent_enable_target=../rmmirror-transport-wake.service
+persistent_enable_anchor=$test_root/usr/lib/systemd/system/multi-user.target.wants/rmmirror-transport-wake.service
+install_rollback_directory=$test_root/run/rollback
+install_rollback_binary=$install_rollback_directory/rmmirror-transport-wake
+install_rollback_unit=$install_rollback_directory/rmmirror-transport-wake.service
+install_rollback_sleep_guard=$install_rollback_directory/rmmirror-usb-sleep-guard.conf
+wake_unlock_path=$test_root/sys/power/wake_unlock
+installer_wake_lock_name=rmmirror-usb-install-test
+prior_binary_present=0
+prior_unit_present=0
+prior_sleep_guard_present=0
+prior_persistent_enable_present=0
+prior_service_enabled=0
+prior_service_enabled_runtime=0
+prior_service_active=0
+install_mutation_started=1
+installer_wake_lock_active=1
+root_remounted=1
+
+mkdir -p "$install_rollback_directory" "$sleep_guard_directory" \
+    "$(dirname "$binary_anchor")" "$(dirname "$persistent_enable_anchor")" "$(dirname "$wake_unlock_path")"
+printf '%s\n' candidate-binary > "$binary_anchor"
+printf '%s\n' candidate-unit > "$unit_anchor"
+printf '%s\n' candidate-guard > "$sleep_guard_anchor"
+ln -s "$persistent_enable_target" "$persistent_enable_anchor"
+sleep() { return 0; }
+stop_pending_system_sleep() { return 0; }
+stop_transport_service() { return 0; }
+make_root_writable() { root_remounted=1; }
+restore_root_mount() { root_remounted=0; }
+sync() { return 0; }
+installer_wake_lock_is_active() { test ! -e "$wake_unlock_path"; }
+systemctl() {
+    case "$1" in
+        daemon-reload|disable|reset-failed) return 0 ;;
+        is-enabled) return 1 ;; # empty stdout for missing unit
+        *) return 1 ;;
+    esac
+}
+
+# Simulate on_exit running rollback under set +e with empty is-enabled output.
+set +e
+rollback_install_transaction || exit 1
+set -eu
+test ! -e "$binary_anchor"
+test ! -e "$unit_anchor"
+test ! -e "$sleep_guard_anchor"
+test ! -L "$persistent_enable_anchor"
+test "$installer_wake_lock_active" -eq 0
+
+# Now verify remove_persistent_enablement refuses and preserves an unexpected symlink under set +e.
+ln -s /tmp/unexpected-target "$persistent_enable_anchor"
+set +e
+remove_persistent_enablement
+status=$?
+set -eu
+test "$status" -ne 0
+test -L "$persistent_enable_anchor"
+test "$(readlink "$persistent_enable_anchor")" = /tmp/unexpected-target
+`
+
+	command := exec.Command(shell)
+	command.Stdin = strings.NewReader(harness)
+	command.Env = append(
+		os.Environ(),
+		"RMMIRROR_TEST_ROOT="+posixShellPath(testRoot),
+		"RMMIRROR_TEST_STATUS="+posixShellPath(statusPath),
+	)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("first-time rollback harness: %v\n%s", err, output)
+	}
+}

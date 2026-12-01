@@ -160,9 +160,9 @@ start another session or move an active Wi-Fi session.
 
 Each action uses only the selected route.
 
-While Live, click **Live over USB-C** to open the same Wi-Fi address prompt or
+While Live, click **Live over USB** to open the same Wi-Fi address prompt or
 **Live over Wi-Fi** to start the same USB-C action. Canceling the address prompt
-leaves USB-C Live.
+leaves USB Live.
 
 ## Keychain access fails
 
@@ -185,9 +185,10 @@ Mirror never uses `killall`, `pkill`, or process-name matching.
 
 ## Setup fails instantly on every attempt
 
-macOS gates local network access per app. If connections to the tablet die
-immediately while the cable and tablet are fine, check **System Settings >
-Privacy & Security > Local Network** and make sure reMarkable Mirror is
+macOS gates local network access per app. If connections to the tablet fail
+immediately because Local Network access is denied, click **Open Privacy
+Settings** directly on the Mirror setup card (or open **System Settings >
+Privacy & Security > Local Network**) and make sure reMarkable Mirror is
 allowed. The prompt normally appears during the first setup attempt — click
 **Allow**.
 

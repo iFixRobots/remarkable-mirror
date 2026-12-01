@@ -244,6 +244,22 @@ func TestMountInfoContainsTarget(t *testing.T) {
 	}
 }
 
+func TestDropInPathsContainsRequiresExactFieldMatch(t *testing.T) {
+	guardPath := "/run/systemd/system/xochitl.service.d/" + xoviActivationGuardName
+	longVendorPrefix := "/usr/lib/systemd/system/xochitl.service.d/10-vendor-dropin-with-very-long-name-that-exceeds-old-256-byte-limit.conf " +
+		"/usr/lib/systemd/system/xochitl.service.d/20-another-long-dropin-path-for-system-services.conf " +
+		"/home/root/xovi/services/xochitl.service/xovi-runtime-dropin-with-extra-padding-for-length-check.conf "
+	if len(longVendorPrefix) <= 256 {
+		t.Fatalf("test fixture length = %d, want > 256", len(longVendorPrefix))
+	}
+	if dropInPathsContains(longVendorPrefix+guardPath+".bak", guardPath) {
+		t.Fatal("prefix/suffix lookalike matched exact guard path")
+	}
+	if !dropInPathsContains(longVendorPrefix+guardPath, guardPath) {
+		t.Fatal("exact guard path failed to match after >256 byte prefix")
+	}
+}
+
 func TestXoviReadyFailureCode(t *testing.T) {
 	ready := xoviRuntimeObservation{
 		Mapped:                 xoviMappedRuntimeReady,

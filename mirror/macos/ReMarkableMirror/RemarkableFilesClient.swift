@@ -383,7 +383,7 @@ private final class FilesBoundedDownloadDelegate: NSObject, URLSessionDownloadDe
             let body: Data
             switch sink {
             case .memory:
-                body = try Data(contentsOf: location, options: .mappedIfSafe)
+                body = try Data(contentsOf: location)
                 guard Int64(body.count) == byteCount else {
                     throw FilesHTTPTransportError.localFile
                 }
@@ -694,22 +694,49 @@ actor RemarkableFilesClient {
             )
         }
 
-        let after: [RemarkableLibraryItem]
-        do {
-            after = try await listCore(folderID: destinationFolderID, timeout: .seconds(5))
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
+        var resolvedItem: RemarkableLibraryItem?
+        for attempt in 0..<3 {
+            let after: [RemarkableLibraryItem]
+            do {
+                after = try await listCore(folderID: destinationFolderID, timeout: .seconds(5))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if attempt < 2 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    try Task.checkCancellation()
+                    continue
+                }
+                throw FilesTransferError(
+                    .ambiguousResult,
+                    "The tablet accepted the upload, but its new document could not be identified. Refresh before retrying."
+                )
+            }
+            if let item = try? Self.resolveUploadedItem(
+                before: before,
+                after: after,
+                destinationFolderID: destinationFolderID
+            ) {
+                resolvedItem = item
+                break
+            }
+            if attempt < 2 {
+                try await Task.sleep(for: .milliseconds(250))
+            } else {
+                // Final pass uses the real resolver error when item is still missing/ambiguous.
+                resolvedItem = try Self.resolveUploadedItem(
+                    before: before,
+                    after: after,
+                    destinationFolderID: destinationFolderID
+                )
+            }
+        }
+        guard let item = resolvedItem else {
             throw FilesTransferError(
                 .ambiguousResult,
                 "The tablet accepted the upload, but its new document could not be identified. Refresh before retrying."
             )
         }
-        let item = try Self.resolveUploadedItem(
-            before: before,
-            after: after,
-            destinationFolderID: destinationFolderID
-        )
         return FilesUploadReceipt(
             sourceFileName: source.fileName,
             destinationFolderID: destinationFolderID,
@@ -762,7 +789,7 @@ actor RemarkableFilesClient {
             relativePath: "download/\(Self.canonical(id))/\(format.rawValue)",
             headers: [:],
             body: .none,
-            timeout: .seconds(20)
+            timeout: .seconds(120)
         )
 
         do {
@@ -916,7 +943,7 @@ actor RemarkableFilesClient {
     }
 }
 
-private struct FilesImportSource: Sendable {
+struct FilesImportSource: Sendable {
     let descriptor: Int32
     let fileName: String
     let contentType: String
@@ -927,7 +954,7 @@ private struct FilesImportSource: Sendable {
             throw FilesTransferError(.invalidRequest, "Choose a local PDF or EPUB file to send.")
         }
         let normalized = url.standardizedFileURL
-        let descriptor = open(normalized.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = open(normalized.path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else {
             throw FilesTransferError(.invalidRequest, "The selected file is no longer available.")
         }
@@ -1010,9 +1037,18 @@ private struct FilesDestination: Sendable {
     }
 
     static func publish(_ partialURL: URL, to destinationURL: URL, overwrite: Bool) throws {
-        let result = overwrite
-            ? rename(partialURL.path, destinationURL.path)
-            : renamex_np(partialURL.path, destinationURL.path, UInt32(RENAME_EXCL))
+        let result: Int32
+        if overwrite {
+            result = rename(partialURL.path, destinationURL.path)
+        } else {
+            let exclusiveResult = renamex_np(partialURL.path, destinationURL.path, UInt32(RENAME_EXCL))
+            if exclusiveResult != 0, errno == ENOTSUP,
+               !FileManager.default.fileExists(atPath: destinationURL.path) {
+                result = rename(partialURL.path, destinationURL.path)
+            } else {
+                result = exclusiveResult
+            }
+        }
         guard result == 0 else {
             throw FilesTransferError(.localFile, "Mirror could not publish the downloaded file.")
         }
@@ -1062,25 +1098,57 @@ private enum FilesSafeFileName {
     }
 }
 
-private actor FilesGlobalOperationQueue {
-    private var tail: Task<Void, Never>?
+actor FilesGlobalOperationQueue {
+    private var isLocked = false
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
 
     func enqueue<T: Sendable>(
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        let predecessor = tail
-        let task = Task<T, Error> {
-            if let predecessor { await predecessor.value }
-            try Task.checkCancellation()
-            return try await operation()
+        try await acquireTurn()
+        defer { releaseTurn() }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func acquireTurn() async throws {
+        try Task.checkCancellation()
+        if !isLocked {
+            isLocked = true
+            return
         }
-        tail = Task {
-            _ = try? await task.value
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if !isLocked {
+                    isLocked = true
+                    continuation.resume()
+                    return
+                }
+                waiters.append((id: waiterID, continuation: continuation))
+            }
         } onCancel: {
-            task.cancel()
+            Task { await self.cancelWaiter(waiterID) }
+        }
+    }
+
+    private func cancelWaiter(_ waiterID: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == waiterID }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func releaseTurn() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume()
+        } else {
+            isLocked = false
         }
     }
 }

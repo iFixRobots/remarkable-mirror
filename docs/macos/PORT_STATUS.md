@@ -75,8 +75,9 @@ Do not infer from it that these separate paths are complete:
 ## Build status
 
 The Xcode project defines one `com.ifixrobots.ReMarkableMirror` product,
-version `0.2.1 (3)`, for macOS 14 or newer. The configured GitHub Actions
-workflow builds an arm64 DMG and ZIP with the exact
+version `0.2.1 (3)`, for macOS 14 or newer, alongside the `ReMarkableMirrorTests`
+XCTest target and a Debug-only `#if DEBUG` `--mock-tablet` local harness. The
+configured GitHub Actions workflow builds an arm64 DMG and ZIP with the exact
 prerequisite payload, stable Xcode, and the repository's pinned Go toolchain.
 
 See [Packaging](PACKAGING.md) for the two build commands.

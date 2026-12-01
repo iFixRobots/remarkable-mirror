@@ -564,12 +564,25 @@ struct TabletInputReducer: Sendable {
         )
     }
 
-    /// `flagsChanged` supplies aggregate flags, so the held-key table is the
-    /// reliable way to distinguish left/right modifier down and up edges.
+    /// `flagsChanged` supplies aggregate flags, so the caller passes the
+    /// resolved pressed state for Shift/Control/Option/Function when available
+    /// and falls back to toggling held state otherwise (e.g. Caps Lock).
     mutating func modifierFlagsChanged(
-        _ key: TabletHardwareKey
+        _ key: TabletHardwareKey,
+        isPressed: Bool? = nil
     ) -> TabletHostInputEvent? {
         guard key.isModifierKey, !key.isCommandKey else { return nil }
+        if let isPressed {
+            if isPressed {
+                return heldKeys[key.macKeyCode] == nil
+                    ? keyDown(key, isRepeat: false)
+                    : nil
+            } else {
+                return heldKeys[key.macKeyCode] != nil
+                    ? keyUp(key)
+                    : nil
+            }
+        }
         if heldKeys[key.macKeyCode] != nil {
             return keyUp(key)
         }
@@ -642,6 +655,7 @@ final class TabletInputSurfaceView: NSView, @MainActor NSTextInputClient {
     private var markedSelection = NSRange(location: NSNotFound, length: 0)
     private var hardwareTextInterpretation: HardwareTextInterpretation?
     private var isPassingThroughLocalCommandShortcut = false
+    private var isInterpretingHardwareKeyDown = false
     private weak var observedWindow: NSWindow?
     private(set) var isInputEnabled: Bool
 
@@ -764,14 +778,20 @@ final class TabletInputSurfaceView: NSView, @MainActor NSTextInputClient {
             return
         }
 
-        if let routed = reducer.keyDown(key, isRepeat: event.isARepeat) {
+        let beganWithMarkedText = hasMarkedText()
+        if !beganWithMarkedText,
+           let routed = reducer.keyDown(key, isRepeat: event.isARepeat) {
             emit(routed)
         }
         hardwareTextInterpretation = HardwareTextInterpretation(
             directCharacters: event.characters,
-            beganWithMarkedText: hasMarkedText()
+            beganWithMarkedText: beganWithMarkedText
         )
-        defer { hardwareTextInterpretation = nil }
+        isInterpretingHardwareKeyDown = true
+        defer {
+            hardwareTextInterpretation = nil
+            isInterpretingHardwareKeyDown = false
+        }
         interpretKeyEvents([event])
     }
 
@@ -787,16 +807,67 @@ final class TabletInputSurfaceView: NSView, @MainActor NSTextInputClient {
     }
 
     override func flagsChanged(with event: NSEvent) {
+        guard isInputEnabled else {
+            super.flagsChanged(with: event)
+            return
+        }
         let key = TabletHardwareKey(event: event)
         guard !key.isCommandKey else {
             super.flagsChanged(with: event)
             return
         }
 
-        if let routed = reducer.modifierFlagsChanged(key) {
+        let isPressed: Bool? = switch key.macKeyCode {
+        case 56, 60:
+            event.modifierFlags.contains(.shift)
+        case 58, 61:
+            event.modifierFlags.contains(.option)
+        case 59, 62:
+            event.modifierFlags.contains(.control)
+        case 63:
+            event.modifierFlags.contains(.function)
+        default:
+            nil
+        }
+
+        if let routed = reducer.modifierFlagsChanged(key, isPressed: isPressed) {
             emit(routed)
         } else {
             super.flagsChanged(with: event)
+        }
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard isInputEnabled,
+              let string = NSPasteboard.general.string(forType: .string),
+              !string.isEmpty else {
+            return
+        }
+        let asciiOnly = String(string.unicodeScalars.filter { scalar in
+            let value = scalar.value
+            return (0x20...0x7E).contains(value)
+                || value == 0x08
+                || value == 0x09
+                || value == 0x0A
+                || value == 0x0D
+        })
+        guard !asciiOnly.isEmpty else { return }
+
+        let limit = TabletTextCommit.currentProtocolMaximumUTF8Bytes
+        var chunk = ""
+        for character in asciiOnly {
+            let candidate = chunk + String(character)
+            if candidate.utf8.count > limit {
+                if let event = reducer.commitText(chunk) {
+                    emit(event)
+                }
+                chunk = String(character)
+            } else {
+                chunk = candidate
+            }
+        }
+        if !chunk.isEmpty, let event = reducer.commitText(chunk) {
+            emit(event)
         }
     }
 
@@ -826,7 +897,8 @@ final class TabletInputSurfaceView: NSView, @MainActor NSTextInputClient {
             super.doCommand(by: selector)
             return
         }
-        if selector == #selector(NSResponder.cancelOperation(_:)) {
+        if selector == #selector(NSResponder.cancelOperation(_:)),
+           !isInterpretingHardwareKeyDown {
             cancelOperation(nil)
         }
     }

@@ -274,7 +274,8 @@ func (osCommandRunner) Output(
 	if err != nil {
 		return nil, err
 	}
-	command.Stderr = io.Discard
+	command.Stderr = nil
+	command.WaitDelay = 2 * time.Second
 	if err := command.Start(); err != nil {
 		return nil, err
 	}

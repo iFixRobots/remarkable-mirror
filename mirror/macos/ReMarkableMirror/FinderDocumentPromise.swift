@@ -343,10 +343,25 @@ private enum FinderPromiseWorker {
                 try await materializer.materializePDF(documentID, stagedURL)
                 try await cache.validateStagingFile(stagedURL)
                 try Task.checkCancellation()
-                let publishedFile = try FinderPromiseDestination.copy(
-                    from: stagedURL,
-                    to: destinationURL
-                )
+                let isCancelled: @Sendable () -> Bool = { Task.isCancelled }
+                let publishedFile = try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<FinderPromisePublishedFile, any Error>) in
+                    DispatchQueue.global(qos: .utility).async {
+                        if isCancelled() {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        do {
+                            let file = try FinderPromiseDestination.copy(
+                                from: stagedURL,
+                                to: destinationURL
+                            )
+                            continuation.resume(returning: file)
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
                 await cache.remove(stagedURL)
                 return publishedFile
             } catch {
@@ -553,11 +568,21 @@ private enum FinderPromiseDestination {
             device: UInt64(information.st_dev),
             inode: UInt64(information.st_ino)
         )
-        guard renamex_np(
+        let excludeResult = renamex_np(
             temporaryURL.path,
             destinationURL.path,
             UInt32(RENAME_EXCL)
-        ) == 0 else {
+        )
+        let published: Bool
+        if excludeResult == 0 {
+            published = true
+        } else if errno == ENOTSUP,
+                  !FileManager.default.fileExists(atPath: destinationURL.path) {
+            published = rename(temporaryURL.path, destinationURL.path) == 0
+        } else {
+            published = false
+        }
+        guard published else {
             throw FilesTransferError(
                 .localFile,
                 "Mirror could not publish the promised Finder file."

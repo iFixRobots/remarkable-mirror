@@ -4,6 +4,7 @@ import Foundation
 enum LocalPairingPreparationResult: Equatable, Sendable {
     case waitingForUSB
     case accessoryApprovalRequired
+    case localNetworkPermissionRequired
     case unsafeUSBRoute
     case waitingForSSHBanner
     case awaitingTabletAuthorization(DeviceProfile)
@@ -144,6 +145,8 @@ actor LocalPairingPreparer {
         switch bannerResult {
         case .ssh:
             return nil
+        case .noRoute(.localNetworkDenied):
+            return .localNetworkPermissionRequired
         case .noRoute, .portOpenNoBanner:
             return .waitingForSSHBanner
         }

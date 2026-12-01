@@ -71,7 +71,6 @@ actor RMM1FrameStreamSession {
     private let sink: Sink
 
     private var parser = RMM1StreamParser()
-    private var surface = RMM1FrameSurface()
     private var phase = Phase.idle
     private var stopReason: StopReason?
     private var hasAcceptedFirstFrame = false
@@ -123,8 +122,10 @@ actor RMM1FrameStreamSession {
         await requestStop(.cancelled)
     }
 
-    func canonicalSurface() -> RMM1FrameSurface {
-        surface
+    private func cancelProcess(_ process: any RMM1FrameStreamingProcess) async {
+        _ = try? await Task {
+            try await process.cancel()
+        }.value
     }
 
     private func runOnce() async throws -> RMM1FrameStreamTermination {
@@ -148,12 +149,12 @@ actor RMM1FrameStreamSession {
 
         activeProcess = process
         if let stopped = stopTermination {
-            _ = try? await process.cancel()
+            await cancelProcess(process)
             return finish(stopped)
         }
         if Task.isCancelled {
             stopReason = .cancelled
-            _ = try? await process.cancel()
+            await cancelProcess(process)
             return finish(.cancelled)
         }
 
@@ -176,14 +177,15 @@ actor RMM1FrameStreamSession {
                 data = try await process.read(upToCount: Self.readByteCount)
             } catch {
                 if let stopped = stopTermination {
+                    await cancelProcess(process)
                     return stopped
                 }
                 if error is CancellationError || Task.isCancelled {
                     stopReason = .cancelled
-                    _ = try? await process.cancel()
+                    await cancelProcess(process)
                     return .cancelled
                 }
-                _ = try? await process.cancel()
+                await cancelProcess(process)
                 if let processError = error as? OwnedProcessError {
                     return .retryableInterruption(.ownedProcess(processError))
                 }
@@ -191,6 +193,7 @@ actor RMM1FrameStreamSession {
             }
 
             if let stopped = stopTermination {
+                await cancelProcess(process)
                 return stopped
             }
 
@@ -198,13 +201,13 @@ actor RMM1FrameStreamSession {
                 do {
                     try parser.finish()
                 } catch let error as RMM1ProtocolError {
-                    _ = try? await process.cancel()
+                    await cancelProcess(process)
                     return .protocolMismatch(error)
                 } catch {
-                    _ = try? await process.cancel()
+                    await cancelProcess(process)
                     return .retryableInterruption(.transport)
                 }
-                _ = try? await process.cancel()
+                await cancelProcess(process)
                 return .retryableInterruption(.endOfFile)
             }
 
@@ -217,7 +220,7 @@ actor RMM1FrameStreamSession {
             } catch let error as RMM1ProtocolError {
                 parserFailure = error
             } catch {
-                _ = try? await process.cancel()
+                await cancelProcess(process)
                 return .retryableInterruption(.transport)
             }
 
@@ -226,29 +229,21 @@ actor RMM1FrameStreamSession {
             // every sink call is awaited before another update or read begins.
             for update in updates {
                 if let stopped = stopTermination {
+                    await cancelProcess(process)
                     return stopped
                 }
 
-                let isFirstFrame = !surface.hasFrame
-                do {
-                    try surface.apply(update)
-                } catch let error as RMM1ProtocolError {
-                    _ = try? await process.cancel()
-                    return .protocolMismatch(error)
-                } catch {
-                    _ = try? await process.cancel()
-                    return .retryableInterruption(.transport)
-                }
-
+                let isFirstFrame = !hasAcceptedFirstFrame
                 let accepted = await sink(RMM1FrameDelivery(
                     generation: generation,
                     update: update
                 ))
                 if let stopped = stopTermination {
+                    await cancelProcess(process)
                     return stopped
                 }
                 guard accepted else {
-                    _ = try? await process.cancel()
+                    await cancelProcess(process)
                     return .sinkRejected
                 }
                 if isFirstFrame {
@@ -259,10 +254,11 @@ actor RMM1FrameStreamSession {
             }
 
             if let stopped = stopTermination {
+                await cancelProcess(process)
                 return stopped
             }
             if let parserFailure {
-                _ = try? await process.cancel()
+                await cancelProcess(process)
                 return .protocolMismatch(parserFailure)
             }
         }

@@ -20,8 +20,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var instanceLock: MirrorInstanceLock?
     private var launchSuppressed = false
     private let screenshotIO = TabletScreenshotIO()
+    #if DEBUG
+    private var mockHarness: DebugMockTabletHarness?
+    #endif
+
+    private static var isRunningXCTests: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #else
+        return false
+        #endif
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN)
+        if Self.isRunningXCTests {
+            return
+        }
         do {
             instanceLock = try MirrorInstanceLock.acquire()
         } catch {
@@ -35,10 +50,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Self.isRunningXCTests {
+            return
+        }
         guard !launchSuppressed else { return }
         NSWindow.allowsAutomaticWindowTabbing = false
 
         let model = AppModel.shared
+        model.requestOpenLocalNetworkSettings = {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        let controller = MirrorWindowController(model: model)
+        mirrorWindowController = controller
+        configureScreenshotHandlers(model: model, controller: controller)
+
+        #if DEBUG
+        if DebugMockTabletHarness.isRequested() {
+            let harness = DebugMockTabletHarness(model: model)
+            mockHarness = harness
+            controller.showWindow(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            harness.start()
+            return
+        }
+        #endif
+
         let coordinator = ConnectionCoordinator(
             presentFrame: { generation, update in
                 await MainActor.run {
@@ -146,9 +184,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        model.requestResetLocalSetup = { [weak controller] in
+            guard let window = controller?.window else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Remove this Mac’s Mirror setup?"
+            alert.informativeText = "This removes reMarkable Mirror’s profile and connection key from this Mac. The tablet is not changed."
+            let removeButton = alert.addButton(withTitle: "Remove Local Setup")
+            removeButton.hasDestructiveAction = true
+            let cancelButton = alert.addButton(withTitle: "Cancel")
+            cancelButton.keyEquivalent = "\u{1b}"
+            alert.beginSheetModal(for: window) { response in
+                guard response == .alertFirstButtonReturn else { return }
+                Task { await coordinator.resetLocalPairing() }
+            }
+        }
+        controller.showWindow(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        Task {
+            await FinderDocumentPromise.sweepStaleCache()
+            await coordinator.start()
+        }
+    }
 
-        let controller = MirrorWindowController(model: model)
-        mirrorWindowController = controller
+    private func configureScreenshotHandlers(
+        model: AppModel,
+        controller: MirrorWindowController
+    ) {
         model.requestCopyScreenshot = { [weak model, screenshotIO] in
             guard let model else { return }
             let snapshot: TabletFrameSnapshot
@@ -226,27 +288,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        model.requestResetLocalSetup = { [weak controller] in
-            guard let window = controller?.window else { return }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Remove this Mac’s Mirror setup?"
-            alert.informativeText = "This removes reMarkable Mirror’s profile and connection key from this Mac. The tablet is not changed."
-            let removeButton = alert.addButton(withTitle: "Remove Local Setup")
-            removeButton.hasDestructiveAction = true
-            let cancelButton = alert.addButton(withTitle: "Cancel")
-            cancelButton.keyEquivalent = "\u{1b}"
-            alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn else { return }
-                Task { await coordinator.resetLocalPairing() }
-            }
-        }
-        controller.showWindow(nil)
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        Task {
-            await FinderDocumentPromise.sweepStaleCache()
-            await coordinator.start()
-        }
     }
 
     private func existingMirrorApplication() -> NSRunningApplication? {
@@ -295,57 +336,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
         guard let connectionCoordinator else { return .terminateNow }
-        if terminationTask != nil { return .terminateCancel }
+        if terminationTask != nil { return .terminateLater }
 
         tabletInputPump?.stop()
         tabletInputPump = nil
         AppModel.shared.requestTabletInput = nil
+        AppModel.shared.requestCancelRestoreBackup?()
         AppModel.shared.filesPane.detach()
         terminationTask = Task {
-            async let promiseRetirement: Void =
-                FinderDocumentPromise.retireProcessOperations()
-            async let connectionShutdown = connectionCoordinator.shutdown()
-            let (_, result) = await (promiseRetirement, connectionShutdown)
+            let result = await Self.boundedShutdown(connectionCoordinator: connectionCoordinator)
             terminationTask = nil
             switch result {
             case .clean:
                 allowsImmediateTermination = true
-                sender.terminate(nil)
+                sender.reply(toApplicationShouldTerminate: true)
             case .inputRestorationUncertain:
+                sender.reply(toApplicationShouldTerminate: false)
                 presentInputRestorationWarning()
             case .processFailure:
+                sender.reply(toApplicationShouldTerminate: false)
                 presentTerminationFailure()
             }
         }
-        return .terminateCancel
+        return .terminateLater
+    }
+
+    private static func boundedShutdown(
+        connectionCoordinator: ConnectionCoordinator
+    ) async -> ConnectionShutdownResult {
+        await withTaskGroup(of: ConnectionShutdownResult?.self) { group in
+            group.addTask {
+                async let promiseRetirement: Void =
+                    FinderDocumentPromise.retireProcessOperations()
+                async let connectionShutdown = connectionCoordinator.shutdown()
+                let (_, result) = await (promiseRetirement, connectionShutdown)
+                return result
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(12))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .processFailure
+        }
     }
 
     private func presentTerminationFailure() {
-        guard let controller = mirrorWindowController,
-              let window = controller.window else { return }
-
-        controller.showWindow(nil)
-        NSApplication.shared.activate(ignoringOtherApps: true)
-
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Mirror is still closing the connection"
         alert.informativeText =
             "One or more connection processes have not stopped yet. " +
-            "Mirror cannot safely quit until they do."
+            "You can try closing again, stay open, or quit anyway."
         alert.addButton(withTitle: "Try Again")
-        alert.beginSheetModal(for: window) { _ in
-            NSApplication.shared.terminate(nil)
+        alert.addButton(withTitle: "Cancel")
+        let quitButton = alert.addButton(withTitle: "Quit Anyway")
+        quitButton.hasDestructiveAction = true
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            switch response {
+            case .alertFirstButtonReturn:
+                NSApplication.shared.terminate(nil)
+            case .alertThirdButtonReturn:
+                self?.allowsUnconfirmedInputTermination = true
+                NSApplication.shared.terminate(nil)
+            default:
+                break
+            }
+        }
+
+        if let controller = mirrorWindowController,
+           let window = controller.window {
+            controller.showWindow(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
         }
     }
 
     private func presentInputRestorationWarning() {
-        guard let controller = mirrorWindowController,
-              let window = controller.window else { return }
-
-        controller.showWindow(nil)
-        NSApplication.shared.activate(ignoringOtherApps: true)
-
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Check the tablet before quitting"
@@ -354,11 +425,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "that touch, pen, and buttons were restored. Check them on the tablet, then quit."
         let quitButton = alert.addButton(withTitle: "Quit Anyway")
         quitButton.hasDestructiveAction = true
-        alert.beginSheetModal(for: window) { [weak self] response in
+        alert.addButton(withTitle: "Cancel")
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .alertFirstButtonReturn,
                   let self else { return }
             self.allowsUnconfirmedInputTermination = true
             NSApplication.shared.terminate(nil)
+        }
+
+        if let controller = mirrorWindowController,
+           let window = controller.window {
+            controller.showWindow(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
         }
     }
 }
@@ -372,8 +454,17 @@ enum MirrorInstanceLockError: Error, Equatable {
 }
 
 final class MirrorInstanceLock {
-    static let defaultURL = URL.applicationSupportDirectory
-        .appending(path: ".com.ifixrobots.ReMarkableMirror.instance.lock")
+    static let defaultURL: URL = {
+        #if DEBUG
+        if let devHome = ProcessInfo.processInfo.environment["RMMIRROR_DEV_HOME"],
+           !devHome.isEmpty {
+            return URL(fileURLWithPath: devHome, isDirectory: true)
+                .appending(path: ".com.ifixrobots.ReMarkableMirror.instance.lock")
+        }
+        #endif
+        return URL.applicationSupportDirectory
+            .appending(path: ".com.ifixrobots.ReMarkableMirror.instance.lock")
+    }()
 
     private var descriptor: Int32
 

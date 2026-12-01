@@ -227,28 +227,44 @@ actor DirectUSBRouteVerifier {
                 ? .accessoryApprovalRequired
                 : .unavailable
         }
-        guard !result.standardOutput.wasTruncated,
-              let interfaceName = Self.parseDirectInterface(result.standardOutput.data) else {
+        guard !result.standardOutput.wasTruncated else {
             return USBAccessoryAuthorizationInspector.approvalIsRequired()
                 ? .accessoryApprovalRequired
                 : .unsafeRoute
         }
-        guard let context = Self.eligibleUSBContext(
-            interfaceName: interfaceName,
-            services: Self.currentNetworkServices(),
-            usbRegistryEntryID: usbInterfaceInspector.usbAncestorRegistryEntryID(
-                interfaceName: interfaceName
-            )
-        ) else {
+        switch Self.classifyDirectRoute(result.standardOutput.data) {
+        case .noDirectRoute:
+            return USBAccessoryAuthorizationInspector.approvalIsRequired()
+                ? .accessoryApprovalRequired
+                : .unavailable
+        case .unsafe:
             return USBAccessoryAuthorizationInspector.approvalIsRequired()
                 ? .accessoryApprovalRequired
                 : .unsafeRoute
+        case let .direct(interfaceName):
+            guard let context = Self.eligibleUSBContext(
+                interfaceName: interfaceName,
+                services: Self.currentNetworkServices(),
+                usbRegistryEntryID: usbInterfaceInspector.usbAncestorRegistryEntryID(
+                    interfaceName: interfaceName
+                )
+            ) else {
+                return USBAccessoryAuthorizationInspector.approvalIsRequired()
+                    ? .accessoryApprovalRequired
+                    : .unsafeRoute
+            }
+            return .verified(context)
         }
-        return .verified(context)
     }
 
-    static func parseDirectInterface(_ data: Data) -> String? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+    enum DirectRouteClassification: Equatable {
+        case noDirectRoute
+        case unsafe
+        case direct(String)
+    }
+
+    static func classifyDirectRoute(_ data: Data) -> DirectRouteClassification {
+        guard let text = String(data: data, encoding: .utf8) else { return .unsafe }
         var destination: String?
         var interface: String?
         var flags: Set<String>?
@@ -270,14 +286,26 @@ actor DirectUSBRouteVerifier {
             default: break
             }
         }
+        // When no direct USB link exists, macOS routes 10.11.99.1 through the
+        // default gateway (Wi-Fi/Ethernet) with destination == "default" and/or
+        // the GATEWAY flag. Report that as unavailable rather than unsafeRoute.
         guard let destination,
               destination == DeviceProfile.requiredHostKeyAlias ||
                 destination.hasPrefix("10.11.99."),
-              let interface,
-              SafeConnectionValue.isHost(interface),
               let flags,
-              flags.contains("UP"),
               !flags.contains("GATEWAY") else {
+            return .noDirectRoute
+        }
+        guard let interface,
+              SafeConnectionValue.isHost(interface),
+              flags.contains("UP") else {
+            return .unsafe
+        }
+        return .direct(interface)
+    }
+
+    static func parseDirectInterface(_ data: Data) -> String? {
+        guard case let .direct(interface) = classifyDirectRoute(data) else {
             return nil
         }
         return interface
@@ -290,13 +318,9 @@ actor DirectUSBRouteVerifier {
     ) -> DirectUSBRouteContext? {
         guard let usbRegistryEntryID,
               services.contains(where: { service in
-                  guard service.interfaceName == interfaceName,
-                        service.interfaceType == (kSCNetworkInterfaceTypeEthernet as String),
-                        service.isEnabled else {
-                      return false
-                  }
-                  let label = "\(service.serviceName) \(service.displayName)".lowercased()
-                  return label.contains("remarkable") || label.contains("paper pro move")
+                  service.interfaceName == interfaceName &&
+                      service.interfaceType == (kSCNetworkInterfaceTypeEthernet as String) &&
+                      service.isEnabled
               }) else {
             return nil
         }

@@ -684,24 +684,7 @@ private extension SSHRoute {
     ) -> ProcessRequest {
         ProcessRequest(
             executableURL: Self.executableURL,
-            arguments: [
-                "-F", "/dev/null",
-                "-i", identityURL.path,
-                "-o", "BatchMode=yes",
-                "-o", "IdentitiesOnly=yes",
-                "-o", "IdentityAgent=none",
-                "-o", "PasswordAuthentication=no",
-                "-o", "KbdInteractiveAuthentication=no",
-                "-o", "StrictHostKeyChecking=yes",
-                "-o", "HostKeyAlgorithms=ssh-ed25519",
-                "-o", "UserKnownHostsFile=\(OpenSSHConfigValue.quotedPath(knownHostsURL.path))",
-                "-o", "GlobalKnownHostsFile=/dev/null",
-                "-o", "HostKeyAlias=\(DeviceProfile.requiredHostKeyAlias)",
-                "-o", "CheckHostIP=no",
-                "-o", "UpdateHostKeys=no",
-                "-o", "ConnectTimeout=3",
-                "-o", "ServerAliveInterval=3",
-                "-o", "ServerAliveCountMax=3",
+            arguments: baseArguments + [
                 "-T", "root@\(host)", command,
             ],
             generation: generation,

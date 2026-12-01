@@ -539,6 +539,15 @@ actor TabletPairingFinalizer {
            proof.detail == .authenticationRejected {
             return .authorizationStillRequired(expectedPending)
         }
+        if proof.state == .identityRejected,
+           proof.detail == .hostKeyRejected {
+            return .retryRequired(retryRecord(
+                stage: .verifyingUSBKey,
+                failure: .keyAuthorizationFailed(.hostKeyMismatch),
+                remoteState: .unchanged,
+                durableProfile: expectedPending
+            ))
+        }
         guard proof.identityAuthenticated,
               proof.state == .authenticated || proof.state == .prerequisiteMismatch else {
             return .retryRequired(retryRecord(
@@ -1070,26 +1079,13 @@ actor TabletPairingFinalizer {
             )
         }
 
-        if let retry = await prepareUSBWakeToken(
-            profile: expectedPendingWiFi,
-            usbRoute: usbRoute,
-            expectedUSBContext: expectedUSBContext,
-            generation: generation
-        ) {
-            return .retryRequired(retry)
-        }
-
-        let result = await finishWiFiPairingAfterWakeToken(
+        return await finishWiFiPairingAfterWakeToken(
             expectedPendingWiFi: expectedPendingWiFi,
             expectedUSBContext: expectedUSBContext,
             usbCapability: usbCapability,
             usbRoute: usbRoute,
             paths: paths,
             generation: generation
-        )
-        return await reconcileOwnedWakeTokenResult(
-            expectedProfile: expectedPendingWiFi,
-            result: result
         )
     }
 
@@ -1671,14 +1667,16 @@ actor TabletPairingFinalizer {
     ) -> TabletPairingRemoteState {
         switch failure {
         case .authorizationTimedOut,
-             .authorizationRejected,
              .authorizationProtocolFailed,
              .usbUnavailable,
              .unsafeUSBRoute,
              .usbContextChanged,
              .keyVerificationFailed:
             return .keyAuthorizationUncertain
-        case .busy,
+        case .authorizationRejected,
+             .unsupportedTablet,
+             .hostKeyMismatch,
+             .busy,
              .invalidPassword,
              .invalidPublicKey,
              .invalidCredentialPath,

@@ -43,9 +43,9 @@ a pairing or passive-runtime gate. Installation compares the observed
 `IMG_VERSION` + `VERSION_ID` pair with the package's tested list and logs an
 untested pair instead of blocking on it.
 
-Windows also verifies the expected `10.11.99.11/27` address and
-`10.11.99.0/27` route on a physical USB adapter. macOS verifies its direct
-cable context and any required accessory approval.
+Windows also verifies a direct USB `/27` host address (`10.11.99.2`–`10.11.99.30`,
+typically `10.11.99.11/27`) and `10.11.99.0/27` route on a physical USB adapter.
+macOS verifies its direct cable context and any required accessory approval.
 
 ## SSH authorization
 
@@ -82,8 +82,9 @@ tablet root and must be protected as a root credential.
 
 Windows and macOS use different host adapters but one tablet mutation body:
 
-- Windows: `TabletSetupCoordinator` and `OpenSshSetupClient`, then
-  `scripts/Install-RemarkableMirrorPrerequisites.ps1`;
+- Windows: `TabletSetupCoordinator`, `OpenSshSetupClient`, and
+  `TabletPrerequisiteInstaller.cs` (native .NET + Windows OpenSSH;
+  `scripts/Install-RemarkableMirrorPrerequisites.ps1` remains for CLI workflows);
 - macOS: `TabletPairingFinalizer` and `TabletPrerequisiteInstaller.swift`; and
 - tablet: `mirror/agent/deploy/install-mirror-prerequisites.sh`.
 

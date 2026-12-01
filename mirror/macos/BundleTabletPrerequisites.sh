@@ -164,6 +164,7 @@ if [[ -e "${legacy_destination}" || -L "${legacy_destination}" ]]; then
     fi
     /bin/rm -rf -- "${legacy_destination}"
 fi
+/bin/chmod 0755 "${stage_directory}" "${notice_stage}"
 /bin/mv "${stage_directory}" "${destination}"
 stage_directory=
 /bin/mv "${notice_stage}" "${notice_destination}"

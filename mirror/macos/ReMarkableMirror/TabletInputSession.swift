@@ -494,9 +494,13 @@ actor RMM1InputSession {
             // conservative before crossing that suspension point.
             writeMayHaveStarted = true
             try await process.write(line)
+            let responseDeadline: Duration? =
+                cancellationBehavior == .abortProcess
+                    ? await timing.now() + .seconds(10)
+                    : nil
             let responseLine = try await lineReader.nextLine(
                 from: process,
-                deadline: nil,
+                deadline: responseDeadline,
                 timing: timing,
                 cancellationBehavior: cancellationBehavior
             )
@@ -566,7 +570,14 @@ actor RMM1InputSession {
             }
             throw CancellationError()
         }
-        try requireUsableState(allowStarting: allowStarting)
+        do {
+            try requireUsableState(allowStarting: allowStarting)
+        } catch {
+            if activeTransaction == token {
+                releaseTransaction(token)
+            }
+            throw error
+        }
         return token
     }
 
@@ -787,13 +798,23 @@ actor RMM1InputSession {
         return RMM1InputFailure(.processUnavailable, isPersistent: true)
     }
 
-    private static func activeCommandFailure(
+    static func activeCommandFailure(
         from error: any Error
     ) -> RMM1InputFailure {
         if let failure = error as? RMM1InputFailure {
             return failure
         }
-        if error is TabletInputProtocolError || error is RMM1InputLineError {
+        if let lineError = error as? RMM1InputLineError {
+            switch lineError {
+            case .endOfFile:
+                return RMM1InputFailure(.connectionClosed, isPersistent: false)
+            case .deadlineExceeded:
+                return RMM1InputFailure(.heartbeatTimedOut, isPersistent: false)
+            case .lineTooLong, .unterminatedLine:
+                return RMM1InputFailure(.protocolMismatch, isPersistent: true)
+            }
+        }
+        if error is TabletInputProtocolError {
             return RMM1InputFailure(.protocolMismatch, isPersistent: true)
         }
         return RMM1InputFailure(.connectionClosed, isPersistent: false)
@@ -858,7 +879,7 @@ actor RMM1InputSession {
     }
 }
 
-private enum RMM1InputLineError: Error, Equatable, Sendable {
+enum RMM1InputLineError: Error, Equatable, Sendable {
     case lineTooLong
     case unterminatedLine
     case endOfFile
