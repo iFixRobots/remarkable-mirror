@@ -57,9 +57,22 @@ actor DeviceProfileStore {
     private static let retiredDirectoryPrefix = ".\(productDirectoryName).reset-"
     private let rootURL: URL
 
-    init(rootURL: URL? = nil) {
-        self.rootURL = rootURL ?? URL.applicationSupportDirectory
+    static func defaultRootURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        #if DEBUG
+        if let devHome = environment["RMMIRROR_DEV_HOME"],
+           !devHome.isEmpty {
+            return URL(fileURLWithPath: devHome, isDirectory: true)
+                .appending(path: Self.productDirectoryName, directoryHint: .isDirectory)
+        }
+        #endif
+        return URL.applicationSupportDirectory
             .appending(path: Self.productDirectoryName, directoryHint: .isDirectory)
+    }
+
+    init(rootURL: URL? = nil) {
+        self.rootURL = rootURL ?? Self.defaultRootURL()
     }
 
     func paths() -> DeviceProfilePaths {

@@ -277,10 +277,10 @@ publish_persistent_enablement() {
 }
 
 remove_persistent_enablement() {
-    rm -f "$persistent_enable_anchor.new"
-    validate_persistent_enablement_path
+    rm -f "$persistent_enable_anchor.new" || return 1
+    validate_persistent_enablement_path || return 1
     if test -L "$persistent_enable_anchor"; then
-        rm -f "$persistent_enable_anchor"
+        rm -f "$persistent_enable_anchor" || return 1
     fi
 }
 
@@ -305,14 +305,14 @@ restore_anchor() {
     snapshot_path=$1
     target_path=$2
     was_present=$3
-    rm -f "$target_path.new"
+    rm -f "$target_path.new" || return 1
     if test "$was_present" -eq 1; then
-        test -f "$snapshot_path"
-        test ! -L "$snapshot_path"
-        cp -p "$snapshot_path" "$target_path.new"
-        mv -f "$target_path.new" "$target_path"
+        test -f "$snapshot_path" &&
+            test ! -L "$snapshot_path" &&
+            cp -p "$snapshot_path" "$target_path.new" &&
+            mv -f "$target_path.new" "$target_path" || return 1
     else
-        rm -f "$target_path"
+        rm -f "$target_path" || return 1
     fi
 }
 
@@ -490,6 +490,11 @@ rollback_install_transaction() {
                 restored_enable_state=$(systemctl is-enabled rmmirror-transport-wake.service 2>/dev/null || true)
                 case "$restored_enable_state" in
                     disabled|indirect|not-found|static) ;;
+                    '')
+                        if test "$prior_unit_present" -ne 0; then
+                            rollback_failed=1
+                        fi
+                        ;;
                     *) rollback_failed=1 ;;
                 esac
             fi

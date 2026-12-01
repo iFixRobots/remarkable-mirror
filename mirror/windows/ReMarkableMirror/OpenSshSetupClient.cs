@@ -465,13 +465,13 @@ internal sealed class OpenSshSetupClient
             "-o", "IdentitiesOnly=yes",
             "-o", $"StrictHostKeyChecking={strictHostKeyChecking}",
             "-o", "HostKeyAlgorithms=ssh-ed25519",
-            "-o", $"UserKnownHostsFile={knownHostsPath}",
+            "-o", $"UserKnownHostsFile={SshRoute.QuoteOptionPath(knownHostsPath)}",
             "-o", "GlobalKnownHostsFile=NUL",
             "-o", $"HostKeyAlias={_route.HostKeyAlias}",
             "-o", "HashKnownHosts=no",
             "-o", "UpdateHostKeys=no",
             "-o", "CheckHostIP=no",
-            "-o", $"BindAddress={UsbWindowsHost}",
+            "-o", $"BindAddress={usbRoute.HostAddress}",
             "-o", "ConnectTimeout=5",
             "-o", "ConnectionAttempts=1",
             "-T",
@@ -513,6 +513,23 @@ internal sealed class OpenSshSetupClient
             IsValidPublicKeyBlob(fields[2]);
     }
 
+    internal static DirectUsbRoute? TryFindDirectUsbRoute() => FindDirectUsbRoute();
+
+    internal static bool IsUsbSubnetHostAddress(IPAddress address, int prefixLength)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork ||
+            prefixLength != UsbPrefixLength)
+        {
+            return false;
+        }
+        var bytes = address.GetAddressBytes();
+        return bytes[0] == 10 &&
+            bytes[1] == 11 &&
+            bytes[2] == 99 &&
+            bytes[3] >= 2 &&
+            bytes[3] <= 30;
+    }
+
     private static DirectUsbRoute? FindDirectUsbRoute()
     {
         try
@@ -521,16 +538,16 @@ internal sealed class OpenSshSetupClient
                 .Where(networkInterface =>
                     networkInterface.OperationalStatus is OperationalStatus.Up &&
                     networkInterface.NetworkInterfaceType is not
-                        NetworkInterfaceType.Loopback and not NetworkInterfaceType.Tunnel &&
-                    networkInterface.GetIPProperties().UnicastAddresses.Any(address =>
-                        address.Address.Equals(UsbWindowsAddress) &&
-                        address.PrefixLength == UsbPrefixLength))
+                        NetworkInterfaceType.Loopback and not NetworkInterfaceType.Tunnel)
                 .Select(networkInterface => new
                 {
                     Interface = networkInterface,
                     Index = networkInterface.GetIPProperties().GetIPv4Properties()?.Index ?? 0,
+                    HostAddress = networkInterface.GetIPProperties().UnicastAddresses
+                        .FirstOrDefault(address => IsUsbSubnetHostAddress(address.Address, address.PrefixLength))
+                        ?.Address,
                 })
-                .Where(match => match.Index > 0)
+                .Where(match => match.Index > 0 && match.HostAddress is not null)
                 .Take(2)
                 .ToArray();
             if (matches.Length != 1 ||
@@ -550,7 +567,7 @@ internal sealed class OpenSshSetupClient
                 return null;
             }
 
-            return new DirectUsbRoute(matches[0].Index);
+            return new DirectUsbRoute(matches[0].Index, matches[0].HostAddress!);
         }
         catch (Exception exception) when (exception is
             NetworkInformationException or
@@ -572,13 +589,13 @@ internal sealed class OpenSshSetupClient
                 SocketOptionLevel.IP,
                 IpUnicastInterface,
                 IPAddress.HostToNetworkOrder(usbRoute.InterfaceIndex));
-            socket.Bind(new IPEndPoint(UsbWindowsAddress, 0));
+            socket.Bind(new IPEndPoint(usbRoute.HostAddress, 0));
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             await socket.ConnectAsync(new IPEndPoint(UsbTabletAddress, 22), timeout.Token)
                 .ConfigureAwait(false);
             if (socket.LocalEndPoint is not IPEndPoint local ||
-                !local.Address.Equals(UsbWindowsAddress))
+                !local.Address.Equals(usbRoute.HostAddress))
             {
                 return false;
             }
@@ -781,7 +798,7 @@ internal sealed class OpenSshSetupClient
         }
     }
 
-    private sealed record DirectUsbRoute(int InterfaceIndex);
+    internal sealed record DirectUsbRoute(int InterfaceIndex, IPAddress HostAddress);
 }
 
 internal enum OpenSshAuthorizationResult

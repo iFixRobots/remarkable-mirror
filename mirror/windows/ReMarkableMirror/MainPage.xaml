@@ -525,10 +525,17 @@
                                             Content="Back Up Tablet"
                                             Style="{StaticResource PrimaryConnectionButtonStyle}" />
                                         <Button
+                                            x:Name="WalkthroughCancelBackupButton"
+                                            AutomationProperties.Name="Cancel the backup"
+                                            Click="WalkthroughCancelBackupButton_Click"
+                                            Content="Cancel Backup"
+                                            Style="{StaticResource QuietConnectionButtonStyle}"
+                                            Visibility="Collapsed" />
+                                        <Button
                                             x:Name="WalkthroughSkipBackupButton"
                                             AutomationProperties.Name="Skip the backup"
                                             Click="WalkthroughContinueButton_Click"
-                                            Content="Skip"
+                                            Content="Skip Backup"
                                             Style="{StaticResource QuietConnectionButtonStyle}" />
                                         <Button
                                             x:Name="WalkthroughContinueButton"
@@ -545,12 +552,12 @@
                                             VerticalAlignment="Center"
                                             FontSize="12"
                                             Foreground="{StaticResource MutedBrush}"
-                                            Text="Tablet already prepared?" />
+                                            Text="Developer Mode already enabled?" />
                                         <Button
                                             x:Name="WalkthroughSkipAheadButton"
                                             AutomationProperties.Name="Skip to the final setup step"
                                             Click="WalkthroughSkipAheadButton_Click"
-                                            Content="Skip Ahead"
+                                            Content="Skip to Connect"
                                             Style="{StaticResource QuietConnectionButtonStyle}" />
                                     </StackPanel>
                                 </StackPanel>
@@ -564,9 +571,15 @@
                                         FontWeight="SemiBold"
                                         Foreground="{StaticResource InkBrush}"
                                         Text="One-time Developer Mode password" />
+                                    <TextBlock
+                                        FontSize="11.5"
+                                        Foreground="{StaticResource MutedBrush}"
+                                        Text="Find under Settings &gt; General &gt; Help &gt; About &gt; Copyrights and Licenses."
+                                        TextWrapping="Wrap" />
                                     <PasswordBox
                                         x:Name="TabletSetupPasswordBox"
                                         AutomationProperties.Name="One-time Developer Mode password"
+                                        FontFamily="Consolas"
                                         MaxLength="128"
                                         PasswordRevealMode="Peek"
                                         PlaceholderText="Enter the password shown on your tablet" />
@@ -577,6 +590,14 @@
                                     FontSize="12"
                                     Foreground="#FFB42318"
                                     TextWrapping="Wrap"
+                                    Visibility="Collapsed" />
+
+                                <Button
+                                    x:Name="TabletSetupOptionalFeaturesButton"
+                                    AutomationProperties.Name="Open Windows Optional Features to install OpenSSH Client"
+                                    Click="TabletSetupOptionalFeaturesButton_Click"
+                                    Content="Open Optional Features…"
+                                    Style="{StaticResource QuietConnectionButtonStyle}"
                                     Visibility="Collapsed" />
 
                                 <Button

@@ -21,6 +21,7 @@ public sealed class SshInputSession : IAsyncDisposable
     private const int PenXMax = 6760;
     private const int PenYMax = 11960;
     private static readonly TimeSpan InputStartupTimeout = TimeSpan.FromSeconds(100);
+    private static readonly TimeSpan CommandResponseTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan GracefulShutdownTimeout = TimeSpan.FromSeconds(100);
     private static readonly TimeSpan ForcedShutdownTimeout = TimeSpan.FromSeconds(3);
 
@@ -276,9 +277,22 @@ public sealed class SshInputSession : IAsyncDisposable
             try
             {
                 await _process.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken);
-                var responseLine = await _process.StandardOutput.ReadLineAsync(cancellationToken);
+                using var responseTimeout =
+                    CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                responseTimeout.CancelAfter(CommandResponseTimeout);
+                string? responseLine;
+                try
+                {
+                    responseLine = await _process.StandardOutput.ReadLineAsync(responseTimeout.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    Abort();
+                    throw new InputSessionException("The tablet input connection timed out.");
+                }
                 if (responseLine is null)
                 {
+                    Abort();
                     throw new InputSessionException(await DescribeStoppedProcessAsync());
                 }
 

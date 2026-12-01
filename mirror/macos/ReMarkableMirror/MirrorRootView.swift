@@ -44,6 +44,8 @@ struct MirrorRootView: View {
                 if model.tabletAuthorizationPromptIsPresented {
                     TabletAuthorizationPrompt(
                         repairsUSB: model.authorizationPromptRepairsUSB,
+                        errorMessage: model.tabletAuthorizationError,
+                        onClearError: { model.tabletAuthorizationError = nil },
                         onCancel: model.dismissTabletAuthorizationPrompt,
                         onSubmit: model.submitTabletAuthorization(password:)
                     )
@@ -92,10 +94,13 @@ struct MirrorRootView: View {
 
 private struct TabletAuthorizationPrompt: View {
     let repairsUSB: Bool
+    let errorMessage: String?
+    let onClearError: () -> Void
     let onCancel: () -> Void
     let onSubmit: (String) async -> Bool
 
     @State private var password = ""
+    @State private var showPassword = false
     @State private var isSubmitting = false
     @FocusState private var passwordIsFocused: Bool
 
@@ -119,16 +124,52 @@ private struct TabletAuthorizationPrompt: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
 
-                Text("Developer Mode password")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(MirrorPalette.ink)
-                    .padding(.top, 18)
+                HStack {
+                    Text("Developer Mode password")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(MirrorPalette.ink)
 
-                SecureField("Paste password", text: $password)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($passwordIsFocused)
-                    .onSubmit(submit)
-                    .padding(.top, 6)
+                    Spacer()
+
+                    Button {
+                        showPassword.toggle()
+                        passwordIsFocused = true
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(MirrorPalette.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showPassword ? "Hide password" : "Show password")
+                }
+                .padding(.top, 18)
+
+                Group {
+                    if showPassword {
+                        TextField("Paste password", text: $password)
+                            .font(.system(size: 13, design: .monospaced))
+                    } else {
+                        SecureField("Paste password", text: $password)
+                            .font(.system(size: 13, design: .monospaced))
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .focused($passwordIsFocused)
+                .onSubmit(submit)
+                .onChange(of: password) { _, _ in
+                    if errorMessage != nil {
+                        onClearError()
+                    }
+                }
+                .padding(.top, 6)
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(MirrorPalette.status(.red))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
+                }
 
                 Text(footnote)
                 .font(.system(size: 11.5))
@@ -202,8 +243,7 @@ private struct TabletAuthorizationPrompt: View {
     }
 
     private var promptMessage: String {
-        "Enter the Developer Mode password shown on your reMarkable. " +
-            "Mirror uses it once for this setup attempt and never saves it."
+        "Find this under Settings > General > Help > About > Copyrights and Licenses on your reMarkable. Mirror uses it once and never saves it."
     }
 
     private var footnote: String {

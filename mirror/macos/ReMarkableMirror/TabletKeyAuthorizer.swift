@@ -80,6 +80,8 @@ enum TabletKeyAuthorizationFailure: Equatable, Sendable {
     case openSSHUnavailable
     case authorizationTimedOut
     case authorizationRejected
+    case unsupportedTablet
+    case hostKeyMismatch
     case authorizationProtocolFailed
     case keyVerificationFailed(PassiveRouteProbeDetail)
 }
@@ -357,6 +359,10 @@ actor TabletKeyAuthorizer {
             .authorizationTimedOut
         case .exited(status: 78):
             .authorizationRejected
+        case .exited(status: 79):
+            .hostKeyMismatch
+        case .exited(status: 83):
+            .unsupportedTablet
         case .exited:
             .authorizationProtocolFailed
         }

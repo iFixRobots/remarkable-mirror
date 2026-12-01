@@ -58,6 +58,10 @@ final class AppModel {
     var toast: MirrorToast?
     var tabletAuthorizationPromptIsPresented = false
     var tabletAuthorizationSubmissionInProgress = false
+    var tabletAuthorizationError: String?
+    var restoreBackupInProgress = false
+    var isBackupInProgress = false
+    var walkthroughStepIndex = 0
     private(set) var wifiAddressPromptIsPresented = false
     var wifiAddressInput = ""
 
@@ -73,6 +77,8 @@ final class AppModel {
     @ObservationIgnored var requestFinishWiFiSetup: (() async -> Bool)?
     @ObservationIgnored var requestConnect: ((ManualConnectionTarget) async -> Bool)?
     @ObservationIgnored var requestCopyDetails: (() -> Void)?
+    @ObservationIgnored var requestOpenLocalNetworkSettings: (() -> Void)?
+    @ObservationIgnored var requestCancelRestoreBackup: (() -> Void)?
     @ObservationIgnored var requestCopyScreenshot: (() -> Void)?
     @ObservationIgnored var requestSaveScreenshot: (() -> Void)?
     @ObservationIgnored var authorizeTabletWithPassword: ((String) async -> Bool)?
@@ -427,6 +433,10 @@ final class AppModel {
             guard !connectionRequestInFlight else { return }
             wifiAddressPromptIsPresented = false
             wifiAddressInput = ""
+        case .copyDiagnostics:
+            copyConnectionDiagnostics()
+        case .openLocalNetworkSettings:
+            requestOpenLocalNetworkSettings?()
         }
     }
 
@@ -460,10 +470,12 @@ final class AppModel {
 
     func presentTabletAuthorizationPrompt() {
         guard canAuthorizeTablet || canReauthorizeUSB else { return }
+        tabletAuthorizationError = nil
         tabletAuthorizationPromptIsPresented = true
     }
 
     func dismissTabletAuthorizationPrompt() {
+        tabletAuthorizationError = nil
         tabletAuthorizationPromptIsPresented = false
     }
 
@@ -490,6 +502,7 @@ final class AppModel {
             return false
         }
 
+        tabletAuthorizationError = nil
         let submissionRevision = latestSnapshotRevision
         let accepted = await submit(normalizedPassword)
         guard accepted else {
@@ -696,14 +709,24 @@ final class AppModel {
             connectionRequestInFlight = false
             connectionRequestRoute = nil
         }
+        let wasSubmittingAuthorization = tabletAuthorizationSubmissionInProgress
         connectionState = nextConnectionState
         if nextConnectionState != .setupInProgress {
             tabletAuthorizationSubmissionInProgress = false
         }
         if presentsAuthorizationPrompt {
+            if wasSubmittingAuthorization {
+                tabletAuthorizationError =
+                    "That Developer Mode password didn’t work. Check Settings → General → Help → Copyrights and licenses and try again."
+            }
             tabletAuthorizationPromptIsPresented = true
         } else if nextConnectionState != .awaitingTabletAuthorization {
             tabletAuthorizationPromptIsPresented = false
+            if case .usbRepairRequired(.keyRejected) = nextConnectionState,
+               wasSubmittingAuthorization {
+                tabletAuthorizationError =
+                    "That Developer Mode password didn’t work. Try again."
+            }
         }
         manualStep = snapshot.manualStep
         filesReady = snapshot.filesReady

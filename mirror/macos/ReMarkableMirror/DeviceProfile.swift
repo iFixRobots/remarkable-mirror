@@ -130,7 +130,6 @@ struct DeviceProfile: Codable, Equatable, Sendable {
     ) throws -> DeviceProfile {
         let ready = try validated()
         guard ready.pairingState == .ready,
-              let wifi = ready.wifi,
               let currentCapability = ready.lastVerified else {
             throw DeviceProfileValidationError.inconsistentPairingState
         }
@@ -147,7 +146,7 @@ struct DeviceProfile: Codable, Equatable, Sendable {
             sshFingerprint: ready.sshFingerprint,
             identityFile: ready.identityFile,
             knownHostsFile: ready.knownHostsFile,
-            wifi: wifi,
+            wifi: ready.wifi,
             lastVerified: capability.canonicalizedForStorage()
         ).validated()
     }

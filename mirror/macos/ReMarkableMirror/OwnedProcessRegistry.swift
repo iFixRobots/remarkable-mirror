@@ -539,11 +539,15 @@ actor OwnedProcessRegistry {
         }
 
         do {
-            _ = try await child.exitLatch.wait(timeout: confirmationTimeout)
+            _ = try await Task {
+                try await child.exitLatch.wait(timeout: confirmationTimeout)
+            }.value
         } catch {
             throw OwnedProcessError.retirementFailed
         }
-        return try await collect(id, outcome: .timedOut)
+        return try await Task {
+            try await collect(id, outcome: .timedOut)
+        }.value
     }
 
     private func launch(_ request: ProcessRequest) throws -> OwnedProcessID {
@@ -595,6 +599,10 @@ actor OwnedProcessRegistry {
         try? inputPipe?.fileHandleForReading.close()
         try? outputPipe?.fileHandleForWriting.close()
         try? errorPipe?.fileHandleForWriting.close()
+
+        if let writeHandle = inputPipe?.fileHandleForWriting {
+            _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        }
 
         let streamingInput = inputPipe.map {
             OwnedProcessInput(handle: $0.fileHandleForWriting)
@@ -666,7 +674,9 @@ actor OwnedProcessRegistry {
         }
 
         do {
-            _ = try await child.exitLatch.wait(timeout: terminationGrace)
+            _ = try await Task {
+                try await child.exitLatch.wait(timeout: terminationGrace)
+            }.value
         } catch is ProcessWaitTimeout {
             if child.process.isRunning {
                 let status = kill(child.process.processIdentifier, SIGKILL)
@@ -675,13 +685,17 @@ actor OwnedProcessRegistry {
                 }
             }
             do {
-                _ = try await child.exitLatch.wait(timeout: .seconds(1))
+                _ = try await Task {
+                    try await child.exitLatch.wait(timeout: .seconds(1))
+                }.value
             } catch {
                 throw OwnedProcessError.retirementFailed
             }
         }
 
-        return try await collect(id, outcome: outcome)
+        return try await Task {
+            try await collect(id, outcome: outcome)
+        }.value
     }
 
     private func collect(
@@ -745,8 +759,10 @@ actor OwnedProcessRegistry {
                 var wasTruncated = false
 
                 while true {
-                    let chunk = handle.readData(ofLength: 4_096)
-                    if chunk.isEmpty { break }
+                    guard let chunk = try? handle.read(upToCount: 4_096),
+                          !chunk.isEmpty else {
+                        break
+                    }
                     let remaining = max(0, limit - collected.count)
                     if remaining > 0 {
                         collected.append(chunk.prefix(remaining))
@@ -966,17 +982,21 @@ private actor OwnedProcessOutput {
         pendingRead = PendingRead(token: token, task: task)
 
         guard let timeout else {
-            let data = await task.value
-            if pendingRead?.token == token {
-                pendingRead = nil
+            let result = await raceCancellation(token: token, task: task)
+            switch result {
+            case let .data(data):
+                return data
+            case .cancelled:
+                throw CancellationError()
+            case .deadlineExceeded:
+                return nil
             }
-            try Task.checkCancellation()
-            return data
         }
 
         let race = StreamingReadRace()
         let completion = Task {
             let data = await task.value
+            self.clearPendingReadIfMatches(token)
             await race.resolve(.data(data))
         }
         let deadline = Task {
@@ -1059,10 +1079,37 @@ private actor OwnedProcessOutput {
         }
     }
 
+    private func clearPendingReadIfMatches(_ token: UUID) {
+        if pendingRead?.token == token {
+            pendingRead = nil
+        }
+    }
+
+    private func raceCancellation(
+        token: UUID,
+        task: Task<Data, Never>
+    ) async -> StreamingReadRaceResult {
+        let race = StreamingReadRace()
+        let completion = Task {
+            let data = await task.value
+            self.clearPendingReadIfMatches(token)
+            await race.resolve(.data(data))
+        }
+        let outcome = await withTaskCancellationHandler {
+            await race.wait()
+        } onCancel: {
+            Task { await race.resolve(.cancelled) }
+        }
+        if case .data = outcome {
+            _ = await completion.value
+        }
+        return outcome
+    }
+
     private static func discardRemainingBytes(_ handle: FileHandle) async {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                while !handle.readData(ofLength: 4_096).isEmpty { }
+                while let chunk = try? handle.read(upToCount: 4_096), !chunk.isEmpty { }
                 continuation.resume()
             }
         }

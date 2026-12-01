@@ -33,17 +33,19 @@ lock_record_is_live() {
 }
 
 release_lock() {
-  recorded_owner_pid=
-  if test -f "$lock_directory/owner" && test ! -L "$lock_directory/owner"; then
-    recorded_owner=$(cat "$lock_directory/owner" 2>/dev/null || true)
-    recorded_owner_pid=${recorded_owner%% *}
+  if test "$lock_acquired" = true; then
+    recorded_owner_pid=
+    if test -f "$lock_directory/owner" && test ! -L "$lock_directory/owner"; then
+      recorded_owner=$(cat "$lock_directory/owner" 2>/dev/null || true)
+      recorded_owner_pid=${recorded_owner%% *}
+    fi
+    if test "$recorded_owner_pid" = "$$"; then
+      rm -f "$lock_directory/owner" 2>/dev/null || true
+      rmdir "$lock_directory" 2>/dev/null || true
+    fi
+    lock_acquired=false
   fi
-  if test "$lock_acquired" = true &&
-      test "$recorded_owner_pid" = "$$"; then
-    rm -f "$lock_directory/owner" || true
-    rmdir "$lock_directory" || true
-  fi
-  rm -f "$claim_path" || true
+  rm -f "$claim_path" 2>/dev/null || true
 }
 
 report_failure() {
@@ -79,10 +81,14 @@ if ! mkdir "$lock_directory" 2>/dev/null; then
         test ! -L "$pending_claim" || continue
         pending_record=$(cat "$pending_claim" 2>/dev/null || true)
         if lock_record_is_live "$pending_record"; then
-          other_live_claim=true
-          break
+          pending_pid=${pending_record%% *}
+          if test "$pending_pid" -lt "$$"; then
+            other_live_claim=true
+            break
+          fi
+        else
+          rm -f "$pending_claim" 2>/dev/null || true
         fi
-        rm -f "$pending_claim"
       done
       if test "$other_live_claim" = true; then
         printf '%s\n' 'rmmirror-prerequisite: install_already_running' >&2
@@ -92,9 +98,12 @@ if ! mkdir "$lock_directory" 2>/dev/null; then
     printf '%s\n' 'rmmirror-prerequisite: install_already_running' >&2
     exit 46
   fi
-  rm -f "$lock_directory/owner"
-  rmdir "$lock_directory"
-  mkdir "$lock_directory"
+  rm -f "$lock_directory/owner" 2>/dev/null || true
+  rmdir "$lock_directory" 2>/dev/null || true
+  if ! mkdir "$lock_directory" 2>/dev/null; then
+    printf '%s\n' 'rmmirror-prerequisite: install_already_running' >&2
+    exit 46
+  fi
 fi
 mv "$claim_path" "$lock_directory/owner"
 lock_acquired=true
@@ -505,6 +514,10 @@ retire_frame_streams() {
 retire_frame_streams
 
 failure_phase=installing_transport
+root_was_readonly=0
+case ",$(awk '$2 == "/" { print $4; exit }' /proc/mounts)," in
+  *,ro,*) root_was_readonly=1 ;;
+esac
 chmod 0700 "$stage/install-transport-wake.sh"
 "$stage/install-transport-wake.sh" install >/dev/null
 
@@ -562,10 +575,12 @@ listener_addresses=$(netstat -lnt 2>/dev/null | awk '$4 ~ /:51337$/ { print $4 }
 test "$(printf '%s\n' "$listener_addresses" | grep -c '^127[.]0[.]0[.]1:51337$')" -eq 1
 test "$(printf '%s\n' "$listener_addresses" | grep -c '^10[.]11[.]99[.]1:51337$')" -eq 1
 test "$(printf '%s\n' "$listener_addresses" | grep -c ':51337$')" -eq 2
-case ",$(awk '$2 == "/" { print $4; exit }' /proc/mounts)," in
-  *,ro,*) ;;
-  *) exit 1 ;;
-esac
+if test "$root_was_readonly" -eq 1; then
+  case ",$(awk '$2 == "/" { print $4; exit }' /proc/mounts)," in
+    *,ro,*) ;;
+    *) exit 1 ;;
+  esac
+fi
 
 failure_phase=complete
 trap - EXIT HUP INT TERM

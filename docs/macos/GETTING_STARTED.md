@@ -21,34 +21,33 @@
 Do not reset the tablet again.
 
 1. Connect the awake, unlocked tablet directly over USB-C.
-2. Open Mirror and click **Start Setup**.
+2. Open Mirror, click **Skip to Connect** ("Developer Mode already enabled?"),
+   and click **Start Setup**.
 3. Mirror checks the saved key and installed tablet files.
 4. Choose **Connect USB-C** or **Connect Wi-Fi**.
 
 ## New setup
 
-Open Mirror and click **Start Setup**. The walkthrough guides every step below
-in order; the notes here are the same guidance in document form.
+Open Mirror and follow its 3-step walkthrough (or click **Skip to Connect** if
+Developer Mode is already enabled on the tablet):
 
-1. **Back up.** Turn on **Settings > Storage > USB web interface**, connect
-   the cable, and click **Back Up Tablet**. Mirror saves every document as
+1. **Back up your tablet first.** Turn on **Settings > Storage > USB web
+   interface**, connect the cable, and click **Back Up Tablet** (you can
+   **Cancel Backup** or **Skip Backup**). Mirror saves every document as
    `.rmdoc` under `~/Documents/reMarkable Backup/`.
-2. **Enable Developer Mode** using reMarkable's
-   [guide](https://developer.remarkable.com/documentation/developer-mode).
-   This factory-resets the tablet.
-3. After the reset, sign in again, reconnect Wi-Fi, and skip any software
-   update it offers.
-4. Unlock the tablet once after it starts.
-5. Turn **Settings > Storage > USB web interface** back on — the reset
-   switches it off.
-6. Find the Developer Mode password under **Settings > General > Help >
-   About > Copyrights and Licenses**.
-7. Connect the tablet directly to the Mac over USB-C, keep it awake and
-   unlocked, and click **Start Setup**.
-8. Enter the password when asked and choose **Authorize & Install**. When
-   macOS asks to allow Mirror to find devices on the local network, click
-   **Allow** — that permission is how Mirror reaches the tablet.
-9. Choose **Connect USB-C** or **Connect Wi-Fi**.
+2. **Enable Developer Mode & USB interface.** Turn on
+   [Developer Mode](https://developer.remarkable.com/documentation/developer-mode)
+   (this factory-resets the tablet). After the reset, sign in again, reconnect
+   Wi-Fi, skip any software update it offers, unlock the tablet once, and turn
+   **Settings > Storage > USB web interface** back on.
+3. **Connect USB-C and pair.** Connect the tablet directly to the Mac over
+   USB-C, keep it awake and unlocked, and click **Start Setup**.
+4. Enter the Developer Mode password from **Settings > General > Help > About >
+   Copyrights and Licenses** (using the show/hide button if needed) and choose
+   **Authorize & Install**. When macOS asks to allow Mirror to find devices on
+   the local network, click **Allow** — or click **Open Privacy Settings** on
+   the setup card if it was denied earlier.
+5. Choose **Connect USB-C** or **Connect Wi-Fi**.
 
 Setup runs entirely over the cable. Wi-Fi is optional and only needed when
 you later choose **Connect Wi-Fi**. Setup is tested on reMarkable software

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-enum TabletBackupError: LocalizedError {
+enum TabletBackupError: LocalizedError, Equatable {
     case tabletUnreachable
     case tunnelFailed(reason: String)
     case unexpectedListing
@@ -37,9 +37,28 @@ enum TabletBackupError: LocalizedError {
     }
 }
 
-struct TabletBackupProgress: Sendable {
+struct TabletBackupProgress: Sendable, Equatable {
     let completed: Int
     let total: Int
+}
+
+struct TabletBackupEntry: Equatable, Sendable {
+    let id: String
+    let name: String
+    let isFolder: Bool
+}
+
+struct TabletBackupTransport: Sendable {
+    let baseURL: URL
+    let shutdown: @Sendable () async -> Void
+
+    init(
+        baseURL: URL,
+        shutdown: @escaping @Sendable () async -> Void = {}
+    ) {
+        self.baseURL = baseURL
+        self.shutdown = shutdown
+    }
 }
 
 /// Downloads every document from the tablet's stock USB web interface as a
@@ -49,100 +68,143 @@ struct TabletBackupProgress: Sendable {
 /// rebound to loopback, so the service reaches it through the same SSH
 /// local forward the Files feature uses.
 struct TabletBackupService: Sendable {
+    typealias TransportResolver = @Sendable () async throws -> TabletBackupTransport
+    typealias DataFetcher = @Sendable (URL) async throws -> (Data, URLResponse)
+    typealias DataUploader = @Sendable (URLRequest, Data) async throws -> (Data, URLResponse)
+
     private static let directHost = "10.11.99.1"
     private static let directBase = URL(string: "http://\(directHost)")!
     private static let directProbeTimeoutMilliseconds: Int32 = 2_000
+    private static let completionMarkerFileName = ".rmmirror-backup-complete"
+    private static let maxSafeNameBytes = 200
 
-    private struct Entry {
-        let id: String
-        let name: String
-        let isFolder: Bool
-    }
+    private let customTransportResolver: TransportResolver?
+    private let customFetcher: DataFetcher?
+    private let customUploader: DataUploader?
+    private let backupRootOverride: URL?
+    private let nowProvider: @Sendable () -> Date
 
-    private struct ResolvedTransport: Sendable {
-        let base: URL
-        let registry: OwnedProcessRegistry?
-
-        func shutDown() async {
-            if let registry {
-                try? await registry.shutdown()
-            }
-        }
-    }
-
-    private let session: URLSession
-
-    init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 120
-        session = URLSession(configuration: configuration)
+    init(
+        transportResolver: TransportResolver? = nil,
+        fetcher: DataFetcher? = nil,
+        uploader: DataUploader? = nil,
+        backupRootOverride: URL? = nil,
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.customTransportResolver = transportResolver
+        self.customFetcher = fetcher
+        self.customUploader = uploader
+        self.backupRootOverride = backupRootOverride
+        self.nowProvider = nowProvider
     }
 
     /// Returns the number of documents saved and the destination folder.
     func backUpAllDocuments(
         onProgress: @Sendable @escaping (TabletBackupProgress) -> Void
     ) async throws -> (count: Int, destination: URL) {
+        let session = (customFetcher == nil) ? Self.makeSession() : nil
+        defer { session?.finishTasksAndInvalidate() }
+
+        let fetcher: DataFetcher = customFetcher ?? { url in
+            try await session!.data(from: url)
+        }
+
         let transport = try await resolveTransport()
-        do {
-            let result = try await performBackup(
-                base: transport.base,
-                onProgress: onProgress
-            )
-            await transport.shutDown()
-            return result
-        } catch {
-            await transport.shutDown()
-            throw error
+        return try await withTaskCancellationHandler {
+            do {
+                let result = try await performBackup(
+                    base: transport.baseURL,
+                    fetcher: fetcher,
+                    onProgress: onProgress
+                )
+                await transport.shutdown()
+                return result
+            } catch {
+                await transport.shutdown()
+                throw error
+            }
+        } onCancel: {
+            Task { await transport.shutdown() }
         }
     }
 
     private func performBackup(
         base: URL,
+        fetcher: DataFetcher,
         onProgress: @Sendable @escaping (TabletBackupProgress) -> Void
     ) async throws -> (count: Int, destination: URL) {
+        try Task.checkCancellation()
         let documents = try await collectDocuments(
             base: base,
             folderID: "",
-            path: []
+            path: [],
+            fetcher: fetcher
         )
         let destination = try makeDestination()
 
+        var usedFileNamesByFolder: [String: Set<String>] = [:]
         var completed = 0
-        for document in documents {
-            let folder = document.path.reduce(destination) {
-                $0.appendingPathComponent($1, isDirectory: true)
-            }
-            try? FileManager.default.createDirectory(
-                at: folder,
-                withIntermediateDirectories: true
-            )
-            let file = folder.appendingPathComponent(
-                "\(document.name).rmdoc",
-                isDirectory: false
-            )
-            do {
-                let (data, response) = try await session.data(
-                    from: base.appending(
-                        path: "download/\(document.id)/rmdoc"
+        do {
+            for document in documents {
+                try Task.checkCancellation()
+                let folder = document.path.reduce(destination) {
+                    $0.appendingPathComponent($1, isDirectory: true)
+                }
+                do {
+                    try FileManager.default.createDirectory(
+                        at: folder,
+                        withIntermediateDirectories: true
                     )
+                } catch {
+                    throw TabletBackupError.destinationFailed
+                }
+
+                let folderKey = folder.path
+                var usedNames = usedFileNamesByFolder[folderKey] ?? []
+                let uniqueBaseName = Self.uniqueName(
+                    document.name,
+                    usedLowercasedNames: &usedNames
                 )
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      !data.isEmpty else {
+                usedFileNamesByFolder[folderKey] = usedNames
+
+                let file = folder.appendingPathComponent(
+                    "\(uniqueBaseName).rmdoc",
+                    isDirectory: false
+                )
+                do {
+                    let (data, response) = try await fetcher(
+                        base.appending(path: "download/\(document.id)/rmdoc")
+                    )
+                    guard (response as? HTTPURLResponse)?.statusCode == 200,
+                          !data.isEmpty else {
+                        throw TabletBackupError.documentFailed(name: document.name)
+                    }
+                    try data.write(to: file, options: .atomic)
+                } catch let error as TabletBackupError {
+                    throw error
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
                     throw TabletBackupError.documentFailed(name: document.name)
                 }
-                try data.write(to: file)
-            } catch let error as TabletBackupError {
-                throw error
-            } catch {
-                throw TabletBackupError.documentFailed(name: document.name)
+                completed += 1
+                onProgress(TabletBackupProgress(
+                    completed: completed,
+                    total: documents.count
+                ))
             }
-            completed += 1
-            onProgress(TabletBackupProgress(
-                completed: completed,
-                total: documents.count
-            ))
+        } catch {
+            if completed == 0 {
+                try? FileManager.default.removeItem(at: destination)
+            }
+            throw error
         }
+
+        let markerURL = destination.appendingPathComponent(
+            Self.completionMarkerFileName,
+            isDirectory: false
+        )
+        try? Data().write(to: markerURL, options: .atomic)
         return (documents.count, destination)
     }
 
@@ -155,16 +217,24 @@ struct TabletBackupService: Sendable {
     private func collectDocuments(
         base: URL,
         folderID: String,
-        path: [String]
+        path: [String],
+        fetcher: DataFetcher
     ) async throws -> [FoundDocument] {
-        let listing = try await list(base: base, folderID: folderID)
+        try Task.checkCancellation()
+        let listing = try await list(base: base, folderID: folderID, fetcher: fetcher)
         var found: [FoundDocument] = []
+        var usedFolderNames: Set<String> = []
         for entry in listing {
             if entry.isFolder {
+                let uniqueFolderName = Self.uniqueName(
+                    entry.name,
+                    usedLowercasedNames: &usedFolderNames
+                )
                 found += try await collectDocuments(
                     base: base,
                     folderID: entry.id,
-                    path: path + [entry.name]
+                    path: path + [uniqueFolderName],
+                    fetcher: fetcher
                 )
             } else {
                 found.append(FoundDocument(
@@ -177,54 +247,82 @@ struct TabletBackupService: Sendable {
         return found
     }
 
-    private func list(base: URL, folderID: String) async throws -> [Entry] {
+    private func list(
+        base: URL,
+        folderID: String,
+        fetcher: DataFetcher
+    ) async throws -> [TabletBackupEntry] {
         let url = base.appending(path: "documents/\(folderID)")
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(from: url)
+            (data, response) = try await fetcher(url)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw TabletBackupError.tabletUnreachable
         }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let items = try? JSONSerialization.jsonObject(with: data)
-                  as? [[String: Any]] else {
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw TabletBackupError.unexpectedListing
+        }
+        return try Self.parseListing(data)
+    }
+
+    static func parseListing(_ data: Data) throws -> [TabletBackupEntry] {
+        guard let items = try? JSONSerialization.jsonObject(with: data)
+            as? [[String: Any]] else {
             throw TabletBackupError.unexpectedListing
         }
         return items.compactMap { item in
             guard let id = item["ID"] as? String,
                   let type = item["Type"] as? String else { return nil }
-            let rawName = (item["VisibleName"] as? String) ?? "Untitled"
-            return Entry(
+            let rawName = (item["VissibleName"] as? String) ??
+                (item["VisibleName"] as? String) ??
+                "Untitled"
+            return TabletBackupEntry(
                 id: id,
-                name: Self.safeName(rawName),
+                name: safeName(rawName),
                 isFolder: type == "CollectionType"
             )
         }
     }
 
     private func makeDestination() throws -> URL {
+        let root = try resolvedBackupRoot()
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH.mm"
-        let documents = FileManager.default.urls(
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let baseName = formatter.string(from: nowProvider())
+
+        for suffix in 1...1_000 {
+            let folderName = suffix == 1 ? baseName : "\(baseName)-\(suffix)"
+            let candidate = root.appendingPathComponent(folderName, isDirectory: true)
+            if !FileManager.default.fileExists(atPath: candidate.path) {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: candidate,
+                        withIntermediateDirectories: true
+                    )
+                    return candidate
+                } catch {
+                    throw TabletBackupError.destinationFailed
+                }
+            }
+        }
+        throw TabletBackupError.destinationFailed
+    }
+
+    private func resolvedBackupRoot() throws -> URL {
+        if let backupRootOverride {
+            return backupRootOverride
+        }
+        guard let documents = FileManager.default.urls(
             for: .documentDirectory,
             in: .userDomainMask
-        )[0]
-        let destination = documents
-            .appendingPathComponent("reMarkable Backup", isDirectory: true)
-            .appendingPathComponent(
-                formatter.string(from: Date()),
-                isDirectory: true
-            )
-        do {
-            try FileManager.default.createDirectory(
-                at: destination,
-                withIntermediateDirectories: true
-            )
-        } catch {
+        ).first else {
             throw TabletBackupError.destinationFailed
         }
-        return destination
+        return documents.appendingPathComponent("reMarkable Backup", isDirectory: true)
     }
 
     /// Uploads every .rmdoc in the folder back to the tablet through the
@@ -237,48 +335,84 @@ struct TabletBackupService: Sendable {
         let files = Self.rmdocFiles(under: folder)
         guard !files.isEmpty else { throw TabletBackupError.backupEmpty }
 
-        let transport = try await resolveTransport()
-        do {
-            _ = try await list(base: transport.base, folderID: "")
+        let session = (customFetcher == nil || customUploader == nil)
+            ? Self.makeSession()
+            : nil
+        defer { session?.finishTasksAndInvalidate() }
 
-            var completed = 0
-            for file in files {
-                try await upload(file, base: transport.base)
-                completed += 1
-                onProgress(TabletBackupProgress(
-                    completed: completed,
-                    total: files.count
-                ))
-            }
-        } catch {
-            await transport.shutDown()
-            throw error
+        let fetcher: DataFetcher = customFetcher ?? { url in
+            try await session!.data(from: url)
         }
-        await transport.shutDown()
-        return files.count
+        let uploader: DataUploader = customUploader ?? { request, body in
+            try await session!.upload(for: request, from: body)
+        }
+
+        let transport = try await resolveTransport()
+        return try await withTaskCancellationHandler {
+            do {
+                _ = try await list(base: transport.baseURL, folderID: "", fetcher: fetcher)
+
+                var completed = 0
+                for file in files {
+                    try Task.checkCancellation()
+                    try await upload(file, base: transport.baseURL, uploader: uploader)
+                    completed += 1
+                    onProgress(TabletBackupProgress(
+                        completed: completed,
+                        total: files.count
+                    ))
+                }
+                await transport.shutdown()
+                return files.count
+            } catch {
+                await transport.shutdown()
+                throw error
+            }
+        } onCancel: {
+            Task { await transport.shutdown() }
+        }
     }
 
-    static func latestBackupFolder() -> URL? {
-        let root = FileManager.default.urls(
+    static func latestBackupFolder(in rootOverride: URL? = nil) -> URL? {
+        let root: URL
+        if let rootOverride {
+            root = rootOverride
+        } else if let documents = FileManager.default.urls(
             for: .documentDirectory,
             in: .userDomainMask
-        )[0].appendingPathComponent("reMarkable Backup", isDirectory: true)
+        ).first {
+            root = documents.appendingPathComponent("reMarkable Backup", isDirectory: true)
+        } else {
+            return nil
+        }
+
         let folders = (try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: .skipsHiddenFiles
         )) ?? []
-        return folders
+        let candidates = folders
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
-            .first
+
+        // Prefer completed non-empty backup folders; fall back to any non-empty backup folder.
+        let nonEmpty = candidates.filter { !rmdocFiles(under: $0).isEmpty }
+        if let completed = nonEmpty.first(where: {
+            FileManager.default.fileExists(
+                atPath: $0.appendingPathComponent(completionMarkerFileName).path
+            )
+        }) {
+            return completed
+        }
+        return nonEmpty.first
     }
 
-    private func upload(_ file: URL, base: URL) async throws {
-        let name = file.lastPathComponent
-        guard let contents = try? Data(contentsOf: file) else {
-            throw TabletBackupError.uploadRejected(name: name)
-        }
+    static func makeUploadRequest(
+        fileName: String,
+        fileContents: Data,
+        base: URL
+    ) -> (URLRequest, Data) {
+        let safeHeaderName = sanitizedMultipartFilename(fileName)
         let boundary = "rmmirror-\(UUID().uuidString)"
         var request = URLRequest(url: base.appending(path: "upload"))
         request.httpMethod = "POST"
@@ -290,16 +424,35 @@ struct TabletBackupService: Sendable {
             (
                 "--\(boundary)\r\n" +
                 "Content-Disposition: form-data; name=\"file\"; " +
-                "filename=\"\(name)\"\r\n" +
+                "filename=\"\(safeHeaderName)\"\r\n" +
                 "Content-Type: application/zip\r\n\r\n"
             ).utf8
         )
-        body.append(contents)
+        body.append(fileContents)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return (request, body)
+    }
+
+    private func upload(
+        _ file: URL,
+        base: URL,
+        uploader: DataUploader
+    ) async throws {
+        let name = file.lastPathComponent
+        guard let contents = try? Data(contentsOf: file) else {
+            throw TabletBackupError.uploadRejected(name: name)
+        }
+        let (request, body) = Self.makeUploadRequest(
+            fileName: name,
+            fileContents: contents,
+            base: base
+        )
 
         let response: URLResponse
         do {
-            (_, response) = try await session.upload(for: request, from: body)
+            (_, response) = try await uploader(request, body)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw TabletBackupError.tabletUnreachable
         }
@@ -309,10 +462,10 @@ struct TabletBackupService: Sendable {
         }
     }
 
-    private static func rmdocFiles(under folder: URL) -> [URL] {
+    static func rmdocFiles(under folder: URL) -> [URL] {
         let enumerator = FileManager.default.enumerator(
             at: folder,
-            includingPropertiesForKeys: nil,
+            includingPropertiesForKeys: [.isRegularFileKey],
             options: .skipsHiddenFiles
         )
         var files: [URL] = []
@@ -322,16 +475,85 @@ struct TabletBackupService: Sendable {
             }
         }
         return files.sorted {
-            $0.lastPathComponent < $1.lastPathComponent
+            $0.path < $1.path
         }
     }
 
-    private static func safeName(_ name: String) -> String {
-        let cleaned = name
+    static func safeName(_ name: String) -> String {
+        let scalarFiltered = String(
+            name.unicodeScalars.filter { scalar in
+                scalar.value >= 0x20 && scalar.value != 0x7f
+            }
+        )
+        var cleaned = scalarFiltered
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "Untitled" : cleaned
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "Untitled"
+        }
+        if cleaned.utf8.count > maxSafeNameBytes {
+            var truncated = ""
+            var byteCount = 0
+            for scalar in cleaned.unicodeScalars {
+                let scalarBytes = scalar.utf8.count
+                if byteCount + scalarBytes > maxSafeNameBytes {
+                    break
+                }
+                truncated.unicodeScalars.append(scalar)
+                byteCount += scalarBytes
+            }
+            cleaned = truncated.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty {
+                return "Untitled"
+            }
+        }
+        return cleaned
+    }
+
+    static func uniqueName(
+        _ baseName: String,
+        usedLowercasedNames: inout Set<String>
+    ) -> String {
+        let baseKey = baseName.lowercased()
+        if !usedLowercasedNames.contains(baseKey) {
+            usedLowercasedNames.insert(baseKey)
+            return baseName
+        }
+        for index in 2...10_000 {
+            let candidate = "\(baseName) (\(index))"
+            let key = candidate.lowercased()
+            if !usedLowercasedNames.contains(key) {
+                usedLowercasedNames.insert(key)
+                return candidate
+            }
+        }
+        let fallback = "\(baseName) (\(UUID().uuidString.prefix(8)))"
+        usedLowercasedNames.insert(fallback.lowercased())
+        return fallback
+    }
+
+    static func sanitizedMultipartFilename(_ name: String) -> String {
+        let stripped = String(
+            name.unicodeScalars.filter { scalar in
+                scalar.value >= 0x20 &&
+                    scalar.value != 0x7f &&
+                    scalar != "\"" &&
+                    scalar != "\\"
+            }
+        )
+        return stripped.isEmpty ? "backup.rmdoc" : stripped
+    }
+
+    private static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 600
+        return URLSession(configuration: configuration)
     }
 
     /// Picks how to reach the tablet's USB web interface. A stock tablet
@@ -339,9 +561,25 @@ struct TabletBackupService: Sendable {
     /// tablet rebinds that interface to loopback, so when the pinned SSH
     /// credentials exist the service opens the same SSH local forward the
     /// Files feature uses and talks to the interface through it.
-    private func resolveTransport() async throws -> ResolvedTransport {
-        if await Self.directWebInterfaceAnswers() {
-            return ResolvedTransport(base: Self.directBase, registry: nil)
+    private func resolveTransport() async throws -> TabletBackupTransport {
+        if let customTransportResolver {
+            return try await customTransportResolver()
+        }
+
+        let registry = OwnedProcessRegistry()
+        let verifier = DirectUSBRouteVerifier(processRegistry: registry)
+        let routeVerification = await verifier.verify()
+        let boundInterface: String?
+        if case let .verified(usbContext) = routeVerification {
+            boundInterface = usbContext.interfaceName
+            if await Self.directWebInterfaceAnswers(boundInterface: usbContext.interfaceName) {
+                return TabletBackupTransport(baseURL: Self.directBase)
+            }
+        } else {
+            boundInterface = nil
+            if await Self.directWebInterfaceAnswers(boundInterface: nil) {
+                return TabletBackupTransport(baseURL: Self.directBase)
+            }
         }
 
         let store = DeviceProfileStore()
@@ -355,7 +593,8 @@ struct TabletBackupService: Sendable {
                 kind: .usb,
                 host: DeviceProfile.requiredHostKeyAlias,
                 identityURL: paths.privateKey,
-                knownHostsURL: paths.knownHosts
+                knownHostsURL: paths.knownHosts,
+                boundInterface: boundInterface
             )
         } catch {
             throw TabletBackupError.tunnelFailed(
@@ -363,7 +602,6 @@ struct TabletBackupService: Sendable {
             )
         }
 
-        let registry = OwnedProcessRegistry()
         let tunnel = FilesSSHTunnel(
             route: route,
             generation: GenerationID.make(),
@@ -371,7 +609,12 @@ struct TabletBackupService: Sendable {
         )
         do {
             let endpoint = try await tunnel.endpoint()
-            return ResolvedTransport(base: endpoint.baseURL, registry: registry)
+            return TabletBackupTransport(
+                baseURL: endpoint.baseURL,
+                shutdown: {
+                    try? await registry.shutdown()
+                }
+            )
         } catch {
             try? await registry.shutdown()
             throw TabletBackupError.tunnelFailed(
@@ -393,10 +636,10 @@ struct TabletBackupService: Sendable {
         }
     }
 
-    private static func directWebInterfaceAnswers() async -> Bool {
+    private static func directWebInterfaceAnswers(boundInterface: String?) async -> Bool {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: directPortIsOpen())
+                continuation.resume(returning: directPortIsOpen(boundInterface: boundInterface))
             }
         }
     }
@@ -405,10 +648,24 @@ struct TabletBackupService: Sendable {
     /// Open means the stock web interface is answering there; closed or
     /// timed out means it isn't (unplugged, toggled off, or loopback-bound
     /// on a provisioned tablet).
-    private static func directPortIsOpen() -> Bool {
+    private static func directPortIsOpen(boundInterface: String?) -> Bool {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
+
+        if let boundInterface {
+            var interfaceIndex = if_nametoindex(boundInterface)
+            guard interfaceIndex != 0,
+                  setsockopt(
+                      descriptor,
+                      IPPROTO_IP,
+                      IP_BOUND_IF,
+                      &interfaceIndex,
+                      socklen_t(MemoryLayout<UInt32>.size)
+                  ) == 0 else {
+                return false
+            }
+        }
 
         let flags = fcntl(descriptor, F_GETFL, 0)
         guard flags >= 0,

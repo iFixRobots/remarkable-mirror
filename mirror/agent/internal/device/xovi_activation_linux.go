@@ -396,14 +396,14 @@ func reloadAndVerifyXoviGuard(ctx context.Context, expected bool) error {
 	dropIns, err := runBoundedProcessOutput(
 		ctx,
 		3*time.Second,
-		256,
+		4096,
 		"systemctl", "show", "--property=DropInPaths", "--value", xochitlService,
 	)
 	dropInText := strings.TrimSpace(string(dropIns))
 	if err != nil || strings.ContainsAny(dropInText, "\r\n") {
 		return codedError{code: "xovi_guard_install_failed"}
 	}
-	loaded := strings.Contains(dropInText, xoviActivationGuardPath)
+	loaded := dropInPathsContains(dropInText, xoviActivationGuardPath)
 	if loaded != expected {
 		return codedError{code: "xovi_guard_install_failed"}
 	}
@@ -777,9 +777,10 @@ func runBoundedProcessWithOutput(
 		output = &limitedProcessOutput{maximum: maximumBytes}
 		command.Stdout = output
 	} else {
-		command.Stdout = io.Discard
+		command.Stdout = nil
 	}
-	command.Stderr = io.Discard
+	command.Stderr = nil
+	command.WaitDelay = 2 * time.Second
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
 		return nil, err

@@ -325,11 +325,11 @@ actor SocketSSHBannerProbe: SSHBannerProbing {
         }
         if case .ssh = result {
             Self.log.info(
-                "host=\(target.host, privacy: .public) interface=\(target.boundInterface ?? "-", privacy: .public) result=ssh"
+                "host=\(target.host, privacy: .private) interface=\(target.boundInterface ?? "-", privacy: .public) result=ssh"
             )
         } else {
             Self.log.error(
-                "host=\(target.host, privacy: .public) interface=\(target.boundInterface ?? "-", privacy: .public) result=\(String(describing: result), privacy: .public)"
+                "host=\(target.host, privacy: .private) interface=\(target.boundInterface ?? "-", privacy: .public) result=\(String(describing: result), privacy: .public)"
             )
         }
         return result
@@ -414,7 +414,11 @@ actor SocketSSHBannerProbe: SSHBannerProbing {
         let connectResult = Darwin.connect(descriptor, address, addressLength)
         if connectResult != 0 {
             guard errno == EINPROGRESS else {
-                log.error("connect failed errno=\(errno)")
+                let code = errno
+                log.error("connect failed errno=\(code)")
+                if code == EPERM || code == EHOSTUNREACH {
+                    return .noRoute(.localNetworkDenied)
+                }
                 return .noRoute(.tcpUnavailable)
             }
             let deadline = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
@@ -436,6 +440,9 @@ actor SocketSSHBannerProbe: SSHBannerProbing {
             guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &socketError, &length) == 0,
                   socketError == 0 else {
                 log.error("connect SO_ERROR=\(socketError)")
+                if socketError == EPERM || socketError == EHOSTUNREACH {
+                    return .noRoute(.localNetworkDenied)
+                }
                 return .noRoute(.tcpUnavailable)
             }
         }
@@ -650,6 +657,7 @@ enum PassiveRouteProbeState: Equatable, Sendable {
 enum PassiveRouteProbeDetail: Equatable, Sendable {
     case none
     case tcpUnavailable
+    case localNetworkDenied
     case tcpConnectTimedOut
     case sshBannerMissing
     case sshBannerTimedOut

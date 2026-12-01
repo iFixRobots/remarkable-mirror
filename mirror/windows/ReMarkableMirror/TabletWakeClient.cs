@@ -98,7 +98,7 @@ internal sealed class TabletWakeClient : IDisposable
     {
         if (!IPAddress.TryParse(context.DnsEndPoint.Host, out var destination) ||
             !destination.Equals(UsbTabletAddress) ||
-            !TryGetDirectUsbInterfaceIndex(out var interfaceIndex))
+            !TryGetDirectUsbInterface(out var interfaceIndex, out var hostAddress))
         {
             throw new HttpRequestException("The direct USB route is unavailable.");
         }
@@ -107,18 +107,18 @@ internal sealed class TabletWakeClient : IDisposable
         try
         {
             // IP_UNICAST_IF prevents a more-specific VPN route from receiving
-            // the bearer even if Windows still owns 10.11.99.11 locally.
+            // the bearer even if Windows still owns the USB /27 address locally.
             socket.SetSocketOption(
                 SocketOptionLevel.IP,
                 IpUnicastInterface,
                 IPAddress.HostToNetworkOrder(interfaceIndex));
-            socket.Bind(new IPEndPoint(UsbWindowsAddress, 0));
+            socket.Bind(new IPEndPoint(hostAddress, 0));
             await socket.ConnectAsync(
                     new IPEndPoint(UsbTabletAddress, context.DnsEndPoint.Port),
                     cancellationToken)
                 .ConfigureAwait(false);
             if (socket.LocalEndPoint is not IPEndPoint localEndpoint ||
-                !localEndpoint.Address.Equals(UsbWindowsAddress) ||
+                !localEndpoint.Address.Equals(hostAddress) ||
                 socket.RemoteEndPoint is not IPEndPoint remoteEndpoint ||
                 !remoteEndpoint.Address.Equals(UsbTabletAddress))
             {
@@ -134,21 +134,32 @@ internal sealed class TabletWakeClient : IDisposable
         }
     }
 
-    private static bool TryGetDirectUsbInterfaceIndex(out int interfaceIndex)
+    private static bool TryGetDirectUsbInterfaceIndex(out int interfaceIndex) =>
+        TryGetDirectUsbInterface(out interfaceIndex, out _);
+
+    private static bool TryGetDirectUsbInterface(
+        out int interfaceIndex,
+        out IPAddress hostAddress)
     {
         interfaceIndex = 0;
+        hostAddress = UsbWindowsAddress;
         try
         {
             var matches = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(networkInterface =>
-                    networkInterface.OperationalStatus is OperationalStatus.Up &&
-                    networkInterface.GetIPProperties().UnicastAddresses.Any(address =>
-                        address.Address.Equals(UsbWindowsAddress) &&
-                        address.PrefixLength == UsbPrefixLength))
-                .Select(networkInterface =>
-                    networkInterface.GetIPProperties().GetIPv4Properties()?.Index ?? 0)
-                .Where(index => index > 0)
-                .Distinct()
+                    networkInterface.OperationalStatus is OperationalStatus.Up)
+                .Select(networkInterface => new
+                {
+                    Index = networkInterface.GetIPProperties().GetIPv4Properties()?.Index ?? 0,
+                    HostAddress = networkInterface.GetIPProperties().UnicastAddresses
+                        .FirstOrDefault(address =>
+                            OpenSshSetupClient.IsUsbSubnetHostAddress(
+                                address.Address,
+                                address.PrefixLength))
+                        ?.Address,
+                })
+                .Where(match => match.Index > 0 && match.HostAddress is not null)
+                .DistinctBy(match => match.Index)
                 .Take(2)
                 .ToArray();
             if (matches.Length != 1)
@@ -156,7 +167,8 @@ internal sealed class TabletWakeClient : IDisposable
                 return false;
             }
 
-            interfaceIndex = matches[0];
+            interfaceIndex = matches[0].Index;
+            hostAddress = matches[0].HostAddress!;
             return true;
         }
         catch (NetworkInformationException)

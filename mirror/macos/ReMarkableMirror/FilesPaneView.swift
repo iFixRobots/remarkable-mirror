@@ -177,6 +177,7 @@ struct FilesPaneView: View {
                 ForEach(presentation.items) { item in
                     libraryRow(item)
                 }
+                .disabled(!presentation.isAvailable || presentation.isRefreshing)
 
                 if presentation.hasTransfers {
                     recentTransfers
@@ -187,7 +188,6 @@ struct FilesPaneView: View {
             .padding(.bottom, 4)
         }
         .scrollIndicators(.automatic)
-        .disabled(!presentation.isAvailable || presentation.isRefreshing)
     }
 
     private func libraryRow(_ item: RemarkableLibraryItem) -> some View {

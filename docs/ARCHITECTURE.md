@@ -50,8 +50,8 @@ Developer Mode, its factory reset, account sign-in, Wi-Fi password entry, the
 first unlock, and USB accessory approval remain outside the app's authority.
 
 The host adapters are deliberately small. Windows uses
-`TabletSetupCoordinator`, `OpenSshSetupClient`, and the PowerShell prerequisite
-adapter. macOS uses `TabletPairingFinalizer` and
+`TabletSetupCoordinator`, `OpenSshSetupClient`, and
+`TabletPrerequisiteInstaller`. macOS uses `TabletPairingFinalizer` and
 `TabletPrerequisiteInstaller`. Both stage the exact payload declared by
 `rmmirror-prerequisites.env` and invoke
 `install-mirror-prerequisites.sh`; tablet mutation logic is not duplicated in
@@ -74,11 +74,11 @@ Cable, network, frame, or input failure retires the generation and returns to
 manual choices.
 
 On both hosts, clicking the Live USB status opens the existing Wi-Fi address
-form without first retiring USB. Windows labels it **Live over USB**; macOS
-labels it **Live over USB-C**. Canceling leaves USB Live; submitting a valid
-address replaces the active generation with one Wi-Fi attempt. Clicking **Live
-over Wi-Fi** starts the same bounded USB-C action used from the disconnected
-screen. The status control does not implement its own probing path.
+form without first retiring USB. Both hosts label it **Live over USB**.
+Canceling leaves USB Live; submitting a valid address replaces the active
+generation with one Wi-Fi attempt. Clicking **Live over Wi-Fi** starts the same
+bounded USB-C action used from the disconnected screen. The status control does
+not implement its own probing path.
 
 **Live** is stronger than authenticated SSH: a fresh frame and a running input
 session must belong to the same current generation. Files readiness is

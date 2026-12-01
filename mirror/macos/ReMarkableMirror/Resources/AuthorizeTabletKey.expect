@@ -176,6 +176,9 @@ expect {
             exit 81
         }
         set exit_status [lindex $wait_result 3]
+        if {$exit_status == 83} {
+            exit 83
+        }
         if {$exit_status == 0 && $authorized && $key_sent} {
             exit 0
         }

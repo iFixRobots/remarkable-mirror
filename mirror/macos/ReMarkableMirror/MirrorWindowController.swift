@@ -13,7 +13,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     init(model: AppModel) {
         self.model = model
 
-        let screen = NSScreen.main ?? NSScreen.screens[0]
+        let visibleFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? CGRect(x: 0, y: 0, width: 1_280, height: 800)
 
         let window = NSWindow(
             contentRect: .zero,
@@ -23,7 +24,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         )
 
         window.setFrame(
-            model.layout.initialFrame(in: screen.visibleFrame),
+            model.layout.initialFrame(in: visibleFrame),
             display: false
         )
         window.title = "reMarkable Mirror"

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Security;
-using Microsoft.Win32;
 
 namespace ReMarkableMirror;
 
@@ -59,7 +58,7 @@ public sealed class TabletSetupCoordinator
             _lastAttemptTimestamp = Stopwatch.GetTimestamp();
             _hasAttempt = true;
 
-            if (!TryResolveBundle(out var installerScript))
+            if (!TryResolveBundle(out var componentsDirectory))
             {
                 return Result(TabletSetupStatus.SetupFilesMissing);
             }
@@ -85,28 +84,28 @@ public sealed class TabletSetupCoordinator
                 readyProbe.State is PassiveRouteProbeState.Authenticated &&
                 readyProbe.Capability is { MeetsRuntimeContract: true };
 
+            var installer = new TabletPrerequisiteInstaller(
+                new SshRoute("10.11.99.1"),
+                _profileStore);
+
             if (!forceRepair && tabletAlreadyReady)
             {
                 diagnostics?.Invoke("setup path: recognize, tablet already provisioned");
                 var recognizeTimer = Stopwatch.StartNew();
-                var recognized = await RunInstallerAsync(
-                        installerScript,
-                        recognizeOnly: true,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                if (!recognized.Started)
+                try
                 {
-                    diagnostics?.Invoke("recognize: PowerShell unavailable");
-                    return Result(TabletSetupStatus.PowerShellUnavailable);
+                    var outcome = await installer.RunAsync(
+                            componentsDirectory,
+                            recognizeOnly: true,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    diagnostics?.Invoke(
+                        $"recognize: {outcome.DiagnosticsSummary} in {recognizeTimer.ElapsedMilliseconds}ms");
                 }
-                diagnostics?.Invoke(
-                    $"recognize: exit {recognized.ExitCode} in {recognizeTimer.ElapsedMilliseconds}ms");
-                if (recognized.ExitCode != 0)
+                catch (TabletPrerequisiteInstallException exception)
                 {
-                    diagnostics?.Invoke($"recognize stderr: {Tail(recognized.StandardError)}");
-                    return Result(InstallerFailureStatus(
-                        recognized.StandardError,
-                        TabletSetupStatus.VerificationFailed));
+                    diagnostics?.Invoke($"recognize failed: {exception.DiagnosticDetail}");
+                    return new TabletSetupResult(exception.Status, exception.Message);
                 }
 
                 var recognizedProfile = _profileStore.Load();
@@ -123,29 +122,23 @@ public sealed class TabletSetupCoordinator
                 : "setup path: full install");
             progress?.Report(TabletSetupPhase.InstallingTabletComponents);
             var installTimer = Stopwatch.StartNew();
-            var install = await RunInstallerAsync(
-                    installerScript,
-                    recognizeOnly: false,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (!install.Started)
+            string? untestedTabletSoftware;
+            try
             {
-                diagnostics?.Invoke("install: PowerShell unavailable");
-                return Result(TabletSetupStatus.PowerShellUnavailable);
+                var outcome = await installer.RunAsync(
+                        componentsDirectory,
+                        recognizeOnly: false,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                untestedTabletSoftware = outcome.UntestedTabletSoftware;
+                diagnostics?.Invoke(
+                    $"install: {outcome.DiagnosticsSummary} in {installTimer.ElapsedMilliseconds}ms");
             }
-            diagnostics?.Invoke(
-                $"install: exit {install.ExitCode} in {installTimer.ElapsedMilliseconds}ms");
-            if (install.ExitCode != 0)
+            catch (TabletPrerequisiteInstallException exception)
             {
-                diagnostics?.Invoke($"install stderr: {Tail(install.StandardError)}");
-                return Result(InstallerFailureStatus(
-                    install.StandardError,
-                    TabletSetupStatus.InstallationFailed));
+                diagnostics?.Invoke($"install failed: {exception.DiagnosticDetail}");
+                return new TabletSetupResult(exception.Status, exception.Message);
             }
-            // The tablet script proceeds on untested software and logs the
-            // exact pair. Surface it so diagnostics carry the disclaimer.
-            var untestedTabletSoftware =
-                TryExtractUntestedTabletSoftware(install.StandardError);
 
             progress?.Report(TabletSetupPhase.VerifyingSetup);
             var profile = _profileStore.Load();
@@ -193,99 +186,6 @@ public sealed class TabletSetupCoordinator
         _ => Result(TabletSetupStatus.VerificationFailed),
     };
 
-    private async Task<ChildProcessResult> RunInstallerAsync(
-        string installerScript,
-        bool recognizeOnly,
-        CancellationToken cancellationToken)
-    {
-        var route = new SshRoute("10.11.99.1");
-        const string PowerShellVariable = "RMMIRROR_SETUP_PWSH";
-        const string InstallerVariable = "RMMIRROR_SETUP_SCRIPT";
-        const string IdentityVariable = "RMMIRROR_SETUP_IDENTITY";
-        const string KnownHostsVariable = "RMMIRROR_SETUP_KNOWN_HOSTS";
-        // Store-distributed PowerShell already belongs to its package job.
-        // A job-owned cmd process lets PowerShell inherit Mirror's lifetime.
-        var info = OpenSshSetupClient.CreateProcessStartInfo(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.System),
-            "cmd.exe"));
-        info.Environment[PowerShellVariable] = FindPowerShell();
-        info.Environment[InstallerVariable] = installerScript;
-        info.Environment[IdentityVariable] = route.IdentityFile;
-        info.Environment[KnownHostsVariable] = route.KnownHostsFile;
-        var recognizeOnlyArgument = recognizeOnly ? " -RecognizeOnly" : string.Empty;
-        info.Arguments =
-            $"/d /s /c \"\"%{PowerShellVariable}%\" -NoLogo -NoProfile " +
-            $"-NonInteractive -ExecutionPolicy Bypass -File \"%{InstallerVariable}%\" " +
-            $"-IdentityFile \"%{IdentityVariable}%\" " +
-            $"-KnownHostsFile \"%{KnownHostsVariable}%\"{recognizeOnlyArgument}\"";
-
-        return await OpenSshSetupClient.RunChildAsync(
-                info,
-                TimeSpan.FromMinutes(8),
-                cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    private static string FindPowerShell()
-    {
-        var registered = Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe",
-            null,
-            null) as string;
-        if (!string.IsNullOrWhiteSpace(registered))
-        {
-            return registered;
-        }
-
-        var installed = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            "PowerShell", "7", "pwsh.exe");
-        return File.Exists(installed) ? installed : "pwsh.exe";
-    }
-
-    // The installer names its failing stage in the thrown error text. Map the
-    // stages whose recovery differs from "check the cable" to their own copy.
-    private static TabletSetupStatus InstallerFailureStatus(
-        string standardError,
-        TabletSetupStatus fallback)
-    {
-        if (standardError.Contains(
-                "Could not enable the tablet Wi-Fi SSH prerequisite",
-                StringComparison.Ordinal))
-        {
-            return TabletSetupStatus.WifiSshEnableFailed;
-        }
-        if (standardError.Contains(
-                "Could not verify the tablet wake endpoint over trusted USB",
-                StringComparison.Ordinal))
-        {
-            return TabletSetupStatus.TabletNotAwake;
-        }
-        return fallback;
-    }
-
-    private static string? TryExtractUntestedTabletSoftware(string standardError)
-    {
-        const string Marker = "rmmirror-prerequisite: tablet_software_untested:";
-        foreach (var line in standardError.Split(
-                     ['\r', '\n'],
-                     StringSplitOptions.RemoveEmptyEntries))
-        {
-            var markerIndex = line.IndexOf(Marker, StringComparison.Ordinal);
-            if (markerIndex < 0)
-            {
-                continue;
-            }
-            var pair = line[(markerIndex + Marker.Length)..].Trim();
-            if (pair.Length is > 0 and <= 64 &&
-                !pair.Any(char.IsControl))
-            {
-                return pair;
-            }
-        }
-        return null;
-    }
-
     private static async Task<PassiveRouteProbeResult> ProbeTabletAsync(
         CancellationToken cancellationToken) =>
         await new PassiveRouteProbe(new SshRoute("10.11.99.1"))
@@ -306,32 +206,20 @@ public sealed class TabletSetupCoordinator
         return $"tablet probe: {probe.State}, {probe.Detail}";
     }
 
-    private static string Tail(string text)
-    {
-        var flattened = text.Replace("\r", " ").Replace("\n", " / ").Trim();
-        return flattened.Length <= 200 ? flattened : flattened[^200..];
-    }
-
-    private static bool TryResolveBundle(out string installerScript)
+    private static bool TryResolveBundle(out string componentsDirectory)
     {
         var root = Path.Combine(AppContext.BaseDirectory, "TabletPrerequisites");
-        var components = Path.Combine(root, "components");
-        var library = Path.Combine(root, "lib");
-        installerScript = Path.Combine(root, "Install-RemarkableMirrorPrerequisites.ps1");
-        var captureHelper = Path.Combine(library, "RemarkableRmctlCapture.ps1");
+        componentsDirectory = Path.Combine(root, "components");
 
         try
         {
             if (!IsSafeDirectory(root) ||
-                !IsSafeDirectory(components) ||
-                !IsSafeDirectory(library) ||
-                !IsSafeFile(installerScript) ||
-                !IsSafeFile(captureHelper))
+                !IsSafeDirectory(componentsDirectory))
             {
                 return false;
             }
 
-            var actualComponents = Directory.EnumerateFiles(components)
+            var actualComponents = Directory.EnumerateFiles(componentsDirectory)
                 .Select(Path.GetFileName)
                 .Order(StringComparer.Ordinal)
                 .ToArray();
@@ -341,8 +229,14 @@ public sealed class TabletSetupCoordinator
             {
                 return false;
             }
-            return RequiredComponentFiles.All(name =>
-                IsSafeFile(Path.Combine(components, name)));
+            foreach (var name in RequiredComponentFiles)
+            {
+                if (!IsSafeFile(Path.Combine(componentsDirectory, name)))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
         catch (Exception exception) when (exception is
             IOException or

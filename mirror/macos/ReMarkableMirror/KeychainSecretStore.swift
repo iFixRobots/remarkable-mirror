@@ -88,6 +88,9 @@ struct KeychainBackend: Sendable {
         deleteAll: { service in
             var query = serviceQuery(service: service)
             query[kSecUseAuthenticationContext] = noninteractiveContext()
+            if !dataProtectionKeychainIsAvailable {
+                query[kSecMatchLimit] = kSecMatchLimitAll
+            }
             return SecItemDelete(query as CFDictionary)
         }
     )
@@ -131,7 +134,7 @@ struct KeychainBackend: Sendable {
             SecItemDelete(probe as CFDictionary)
             return true
         }
-        return status != errSecMissingEntitlement
+        return false
     }()
 
     private static func serviceQuery(service: String) -> [CFString: Any] {

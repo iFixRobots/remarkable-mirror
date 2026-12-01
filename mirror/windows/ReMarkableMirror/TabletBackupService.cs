@@ -30,6 +30,15 @@ public sealed class TabletBackupException : Exception
 public sealed class TabletBackupService : IDisposable
 {
     private const string BackupFolderName = "reMarkable Backup";
+    private const string CompletionMarkerFileName = ".rmmirror-backup-complete";
+    private const int MaxSafeNameChars = 200;
+    private static readonly HashSet<string> ReservedWindowsNames = new(
+        [
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ],
+        StringComparer.OrdinalIgnoreCase);
 
     private readonly HttpClient _http = new()
     {
@@ -121,56 +130,93 @@ public sealed class TabletBackupService : IDisposable
             .ConfigureAwait(false);
         var destination = MakeDestination();
 
+        var usedNamesByFolder = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var completed = 0;
-        foreach (var document in documents)
+        try
         {
-            var folder = document.Path.Aggregate(destination, Path.Combine);
-            try
+            foreach (var document in documents)
             {
-                Directory.CreateDirectory(folder);
-            }
-            catch (Exception exception) when (exception is
-                IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                folder = destination;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                var folder = document.Path.Aggregate(destination, Path.Combine);
+                try
+                {
+                    Directory.CreateDirectory(folder);
+                }
+                catch (Exception exception) when (exception is
+                    IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    folder = destination;
+                }
 
-            var file = Path.Combine(folder, $"{document.Name}.rmdoc");
-            byte[] data;
-            try
-            {
-                data = await _http.GetByteArrayAsync(
-                        new Uri(baseUri, $"download/{document.Id}/rmdoc"),
-                        cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is
-                HttpRequestException or TaskCanceledException)
-            {
-                throw DocumentFailed(document.Name);
-            }
-            if (data.Length == 0)
-            {
-                throw DocumentFailed(document.Name);
-            }
-            try
-            {
-                await File.WriteAllBytesAsync(file, data, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is
-                IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                throw new TabletBackupException(
-                    "The backup folder couldn’t be created in Documents.");
-            }
+                if (!usedNamesByFolder.TryGetValue(folder, out var usedNames))
+                {
+                    usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    usedNamesByFolder[folder] = usedNames;
+                }
+                var uniqueBaseName = UniqueName(document.Name, usedNames);
+                var file = Path.Combine(folder, $"{uniqueBaseName}.rmdoc");
+                byte[] data;
+                try
+                {
+                    data = await _http.GetByteArrayAsync(
+                            new Uri(baseUri, $"download/{document.Id}/rmdoc"),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception) when (exception is
+                    HttpRequestException or TaskCanceledException)
+                {
+                    throw DocumentFailed(document.Name);
+                }
+                if (data.Length == 0)
+                {
+                    throw DocumentFailed(document.Name);
+                }
+                try
+                {
+                    await File.WriteAllBytesAsync(file, data, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is
+                    IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    throw new TabletBackupException(
+                        "The backup folder couldn’t be created in Documents.");
+                }
 
-            completed++;
-            progress?.Report(new TabletBackupProgress(completed, documents.Count));
+                completed++;
+                progress?.Report(new TabletBackupProgress(completed, documents.Count));
+            }
+        }
+        catch
+        {
+            if (completed == 0)
+            {
+                try
+                {
+                    Directory.Delete(destination, recursive: true);
+                }
+                catch
+                {
+                }
+            }
+            throw;
+        }
+
+        try
+        {
+            await File.WriteAllBytesAsync(
+                    Path.Combine(destination, CompletionMarkerFileName),
+                    [],
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
         }
 
         return new TabletBackupResult(documents.Count, destination);
@@ -313,13 +359,20 @@ public sealed class TabletBackupService : IDisposable
                 {
                     continue;
                 }
-                var rawName = item.TryGetProperty("VisibleName", out var nameProperty) &&
-                    nameProperty.ValueKind == JsonValueKind.String
-                        ? nameProperty.GetString()!
-                        : "Untitled";
+                string? rawName = null;
+                if (item.TryGetProperty("VissibleName", out var legacyNameProperty) &&
+                    legacyNameProperty.ValueKind == JsonValueKind.String)
+                {
+                    rawName = legacyNameProperty.GetString();
+                }
+                else if (item.TryGetProperty("VisibleName", out var nameProperty) &&
+                    nameProperty.ValueKind == JsonValueKind.String)
+                {
+                    rawName = nameProperty.GetString();
+                }
                 entries.Add((
                     idProperty.GetString()!,
-                    SafeName(rawName),
+                    SafeName(rawName ?? "Untitled"),
                     typeProperty.GetString() == "CollectionType"));
             }
             return entries;
@@ -334,22 +387,33 @@ public sealed class TabletBackupService : IDisposable
 
     private static string MakeDestination()
     {
-        var destination = Path.Combine(
+        var root = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            BackupFolderName,
-            DateTime.Now.ToString("yyyy-MM-dd HH.mm"));
-        try
+            BackupFolderName);
+        var baseName = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
+        for (var suffix = 1; suffix <= 1000; suffix++)
         {
-            Directory.CreateDirectory(destination);
+            var folderName = suffix == 1 ? baseName : $"{baseName}-{suffix}";
+            var destination = Path.Combine(root, folderName);
+            if (Directory.Exists(destination))
+            {
+                continue;
+            }
+            try
+            {
+                Directory.CreateDirectory(destination);
+                return destination;
+            }
+            catch (Exception exception) when (exception is
+                IOException or UnauthorizedAccessException or NotSupportedException or
+                ArgumentException)
+            {
+                throw new TabletBackupException(
+                    "The backup folder couldn’t be created in Documents.");
+            }
         }
-        catch (Exception exception) when (exception is
-            IOException or UnauthorizedAccessException or NotSupportedException or
-            ArgumentException)
-        {
-            throw new TabletBackupException(
-                "The backup folder couldn’t be created in Documents.");
-        }
-        return destination;
+        throw new TabletBackupException(
+            "The backup folder couldn’t be created in Documents.");
     }
 
     private async Task UploadAsync(
@@ -373,8 +437,9 @@ public sealed class TabletBackupService : IDisposable
         using var body = new MultipartFormDataContent();
         var fileContent = new ByteArrayContent(contents);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        body.Add(fileContent, "file", name);
-        StockUploadMultipartHeaders.Normalize(fileContent);
+        var safeFileName = StockUploadMultipartHeaders.SanitizeFileName(name);
+        body.Add(fileContent, "file", safeFileName);
+        StockUploadMultipartHeaders.Normalize(fileContent, safeFileName);
 
         HttpResponseMessage response;
         try
@@ -426,12 +491,47 @@ public sealed class TabletBackupService : IDisposable
 
     private static string SafeName(string name)
     {
-        var cleaned = name.Trim();
+        var cleaned = new string(name
+            .Where(static ch => !char.IsControl(ch))
+            .ToArray())
+            .Trim();
         foreach (var invalid in Path.GetInvalidFileNameChars())
         {
             cleaned = cleaned.Replace(invalid, '-');
         }
-        return cleaned.Length == 0 ? "Untitled" : cleaned;
+        cleaned = cleaned.TrimEnd(' ', '.').TrimStart('.');
+        if (cleaned.Length == 0 ||
+            cleaned is "." or ".." ||
+            ReservedWindowsNames.Contains(cleaned))
+        {
+            return "Untitled";
+        }
+        if (cleaned.Length > MaxSafeNameChars)
+        {
+            cleaned = cleaned[..MaxSafeNameChars].TrimEnd(' ', '.');
+            if (cleaned.Length == 0)
+            {
+                return "Untitled";
+            }
+        }
+        return cleaned;
+    }
+
+    private static string UniqueName(string baseName, HashSet<string> usedNames)
+    {
+        if (usedNames.Add(baseName))
+        {
+            return baseName;
+        }
+        for (var suffix = 2; suffix < int.MaxValue; suffix++)
+        {
+            var candidate = $"{baseName} ({suffix})";
+            if (usedNames.Add(candidate))
+            {
+                return candidate;
+            }
+        }
+        return $"{baseName}-{Guid.NewGuid():N}";
     }
 
     private static TabletBackupException DocumentFailed(string name) =>

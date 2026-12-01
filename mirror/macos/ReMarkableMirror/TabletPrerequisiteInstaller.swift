@@ -534,7 +534,7 @@ actor TabletPrerequisiteInstaller: TabletPrerequisiteInstalling {
             }
             guard !installExecution.standardOutput.wasTruncated,
                   !installExecution.standardError.wasTruncated,
-                  installExecution.standardError.data.isEmpty,
+                  Self.isAllowedInstallStandardError(installExecution.standardError.data),
                   installExecution.standardOutput.data == Data(Self.completionMarker.utf8) else {
                 throw TabletPrerequisiteInstallationFailure.invalidInstallResponse
             }
@@ -788,6 +788,23 @@ actor TabletPrerequisiteInstaller: TabletPrerequisiteInstalling {
         RMMIRROR_FILES_LOOPBACK_SHA256='\(assets[.filesLoopback]!.sha256)' \
         "$stage/install-mirror-prerequisites.sh"
         """
+    }
+
+    static func isAllowedInstallStandardError(_ data: Data) -> Bool {
+        if data.isEmpty {
+            return true
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        let prefix = "rmmirror-prerequisite: tablet_software_untested:"
+        let lines = text.split(whereSeparator: \Character.isNewline)
+        guard !lines.isEmpty else { return true }
+        return lines.allSatisfy { line in
+            guard line.hasPrefix(prefix) else { return false }
+            let pair = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            return !pair.isEmpty && pair.count <= 64
+        }
     }
 
     private static func isSilentSuccess(_ execution: ProcessExecutionResult) -> Bool {

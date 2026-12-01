@@ -7,7 +7,7 @@ Mirror has two native desktop apps and a set of tablet components:
 
 | Target | Runs on | Toolchain |
 | --- | --- | --- |
-| Windows host | Windows 11 x64 | .NET 10, WinUI 3, PowerShell 7.5 |
+| Windows host | Windows 11 x64 | .NET 10, WinUI 3 (PowerShell 7.5 for developer/packaging scripts only) |
 | macOS host | Apple silicon, macOS 14+ | Xcode 26, Swift, Go |
 | Tablet components | Linux ARM64 on the Paper Pro Move | Go and the pinned Xovi toolchain |
 
@@ -37,7 +37,7 @@ Use Windows 11 x64 with:
 - Visual Studio and the **WinUI application development** workload;
 - the pinned .NET SDK;
 - the pinned Go release;
-- PowerShell 7.5 or newer;
+- PowerShell 7.5 or newer (for repository build/packaging scripts; the Windows app itself runs setup natively without PowerShell 7.5);
 - Windows OpenSSH Client; and
 - Docker Desktop with Linux containers when building the Xovi Files extension.
 
@@ -137,11 +137,11 @@ dotnet publish $project `
     -o artifacts\remarkable-mirror-portable
 ```
 
-The portable executable embeds the same tablet setup payload and can run the
-app-led setup flow when the required Windows OpenSSH and PowerShell tools are
-available. The complete installer remains the supported first-time Windows
-distribution described in [Windows Getting started](GETTING_STARTED.md). The
-native Mac app uses its own package; it does not use the Windows portable EXE.
+The portable executable embeds the same tablet setup payload and runs the
+app-led setup flow natively when Windows OpenSSH Client is available. The
+complete installer remains the supported first-time Windows distribution
+described in [Windows Getting started](GETTING_STARTED.md). The native Mac app
+uses its own package; it does not use the Windows portable EXE.
 
 For a local development package, use a unique identity and a clearly local
 publisher:
@@ -175,6 +175,29 @@ suspend guard, and required notices. **Authorize & Install** and **Repair
 Tablet Setup** invoke the same tablet-side transaction as Windows through a
 native Mac adapter. Follow [macOS Getting started](macos/GETTING_STARTED.md),
 and keep source/package validation separate from physical-tablet proof.
+
+### Test and run the macOS app locally
+
+Run the native macOS XCTest suite against an isolated `RMMIRROR_DEV_HOME`
+under `tmp/mirror/test-home`:
+
+```zsh
+./scripts/Test-RemarkableMirrorMac.sh
+```
+
+Spin up the Debug macOS app locally without a physical tablet using the
+`#if DEBUG` mock harness (rendered through the real Metal surface and Files
+drawer, with isolated state under `tmp/mirror/dev-home`):
+
+```zsh
+./scripts/Run-RemarkableMirrorMacDev.sh --mock-tablet
+./scripts/Run-RemarkableMirrorMacDev.sh --mock-tablet --mock-scenario=onboarding
+```
+
+Supported `--mock-scenario=` values are `live` (default), `onboarding`,
+`wifi`, `files`, `auth-error`, `local-network-denied`, and
+`unsupported-software`. Set `RMMIRROR_SKIP_BUILD=1` to relaunch an already-built
+`tmp/mirror/dev-derived` Debug binary without recompiling.
 
 ## Connection invariants
 
@@ -225,9 +248,11 @@ stack.
 ## Continuous integration
 
 The Windows CI job runs Go tests and vet, a locked Debug x64 Windows build,
-and PowerShell and tablet-shell parsing. The macOS package job builds and audits
-the unsigned arm64 app and its exact tablet prerequisite payload on the
-configured macOS runner.
+and PowerShell and tablet-shell parsing. A Linux CI job (`test-tablet-agent-linux`
+on `ubuntu-24.04`) runs `go test -race ./...`, `go vet ./...`, and the Linux
+ARM64 cross-compile checks. The macOS package job builds and audits the
+unsigned arm64 app and its exact tablet prerequisite payload on the configured
+macOS runner.
 
 CI proves source and artifact construction. It does not prove a fresh-tablet
 install, authentication, physical input, suspend recovery, or user acceptance.

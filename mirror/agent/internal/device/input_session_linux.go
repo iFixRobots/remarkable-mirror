@@ -22,6 +22,7 @@ const (
 	virtualPenName       = "reMarkable Mirror Pen"
 	inputWatchdogCommand = "input-watchdog"
 	watchdogControlFD    = 3
+	watchdogLockFD       = 4
 )
 
 type managedInputSession struct {
@@ -203,26 +204,17 @@ func newManagedInputSession(
 }
 
 func (session *managedInputSession) Prepare() error {
-	var watchdog *inputWatchdog
-	claim, filesWarning, err := prepareFilesFallbackSession(
-		session.filesFallbackRequested,
+	return session.prepareWith(
+		func() error {
+			return runSystemctl("reset-failed", "xochitl_restart_budget_reset_failed")
+		},
 		claimFilesFallbackAddress,
 		func(owned bool) error {
 			var startErr error
-			watchdog, startErr = startInputWatchdog(session.markerPath, owned)
+			session.watchdog, startErr = startInputWatchdog(session.markerPath, session.lock, owned)
 			return startErr
 		},
 		cleanupFilesFallbackSession,
-	)
-	session.filesFallbackOwned = claim.Owned
-	session.watchdog = watchdog
-	if err != nil {
-		return err
-	}
-	session.handoffStarted = true
-
-	startWarning, fatal := startXochitlWithFilesFallback(
-		claim,
 		func() error {
 			return runSystemctl("stop", "xochitl_stop_failed")
 		},
@@ -241,7 +233,61 @@ func (session *managedInputSession) Prepare() error {
 		},
 		activateFilesFallbackAddress,
 		stabilizeFilesFallbackAddress,
-		cleanupFilesFallbackSession,
+		func() error {
+			if err := unhidePhysicalMarker(session.markerPath); err != nil {
+				return err
+			}
+			session.markerHidden = false
+			_, err := verifyPhysicalMarker(session.markerPath)
+			return err
+		},
+		func() string {
+			return probeFilesState(session.filesFallbackRequested)
+		},
+	)
+}
+
+func (session *managedInputSession) prepareWith(
+	resetBudget func() error,
+	claimFallback func() (filesFallbackClaim, error),
+	startWatchdog func(owned bool) error,
+	cleanupFallback func() error,
+	stopXochitl func() error,
+	hideMarker func() error,
+	startXochitl func() error,
+	waitInput func() error,
+	activateFallback func(filesFallbackClaim) error,
+	stabilizeFallback func() error,
+	restoreMarker func() error,
+	probeFiles func() string,
+) error {
+	// Reset Xochitl's systemd failure budget before touching Xochitl, Files fallback,
+	// or starting the watchdog so a reset failure aborts with Xochitl untouched.
+	if err := resetBudget(); err != nil {
+		return err
+	}
+
+	claim, filesWarning, err := prepareFilesFallbackSession(
+		session.filesFallbackRequested,
+		claimFallback,
+		startWatchdog,
+		cleanupFallback,
+	)
+	session.filesFallbackOwned = claim.Owned
+	if err != nil {
+		return err
+	}
+	session.handoffStarted = true
+
+	startWarning, fatal := startXochitlWithFilesFallback(
+		claim,
+		stopXochitl,
+		hideMarker,
+		startXochitl,
+		waitInput,
+		activateFallback,
+		stabilizeFallback,
+		cleanupFallback,
 	)
 	if fatal != nil {
 		return fatal
@@ -249,20 +295,18 @@ func (session *managedInputSession) Prepare() error {
 	if filesWarning == nil {
 		filesWarning = startWarning
 	}
-	if err := unhidePhysicalMarker(session.markerPath); err != nil {
-		return err
-	}
-	session.markerHidden = false
-	if _, err := verifyPhysicalMarker(session.markerPath); err != nil {
+	if err := restoreMarker(); err != nil {
 		return err
 	}
 	if filesWarning != nil {
 		session.filesState = filesStateUnavailable
 	} else {
-		session.filesState = probeFilesState(session.filesFallbackRequested)
+		session.filesState = probeFiles()
 	}
-	if err := session.wakeLock.Err(); err != nil {
-		return err
+	if session.wakeLock != nil {
+		if err := session.wakeLock.Err(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -393,19 +437,27 @@ func RunInputWatchdog(
 		return codedError{code: "watchdog_control_missing"}
 	}
 	defer control.Close()
+	inheritedLock := adoptInheritedInputLock(lockPath)
 	var signal [1]byte
 	count, _ := control.Read(signal[:])
 	if count == 1 && signal[0] == 1 {
+		if inheritedLock != nil {
+			_ = inheritedLock.Close()
+		}
 		return nil
 	}
 	recoveryWakeLock, wakeLockErr := acquireInputSessionWakeLock()
 
-	lock, err := acquireInputLock(lockPath, true)
-	if err != nil {
-		if recoveryWakeLock != nil {
-			_ = recoveryWakeLock.Close()
+	lock := inheritedLock
+	if lock == nil {
+		var err error
+		lock, err = acquireInputLock(lockPath, true)
+		if err != nil {
+			if recoveryWakeLock != nil {
+				_ = recoveryWakeLock.Close()
+			}
+			return errors.Join(wakeLockErr, err)
 		}
-		return errors.Join(wakeLockErr, err)
 	}
 	defer lock.Close()
 	restoreErr := restoreInputAfterFilesCleanup(
@@ -473,8 +525,25 @@ func WaitForPhysicalInputRestored(markerPath string, timeout time.Duration) erro
 	}
 }
 
+func adoptInheritedInputLock(lockPath string) *os.File {
+	var fdStat syscall.Stat_t
+	if err := syscall.Fstat(watchdogLockFD, &fdStat); err != nil {
+		return nil
+	}
+	pathInfo, err := os.Stat(lockPath)
+	if err != nil {
+		return nil
+	}
+	pathStat, ok := pathInfo.Sys().(*syscall.Stat_t)
+	if !ok || fdStat.Dev != pathStat.Dev || fdStat.Ino != pathStat.Ino {
+		return nil
+	}
+	return os.NewFile(watchdogLockFD, lockPath)
+}
+
 func startInputWatchdog(
 	markerPath string,
+	sessionLock *os.File,
 	filesFallbackOwned bool,
 ) (*inputWatchdog, error) {
 	executable, err := os.Executable()
@@ -494,7 +563,11 @@ func startInputWatchdog(
 		arguments = append(arguments, "--files-fallback-owned")
 	}
 	command := exec.Command(executable, arguments...)
-	command.ExtraFiles = []*os.File{readControl}
+	extraFiles := []*os.File{readControl}
+	if sessionLock != nil {
+		extraFiles = append(extraFiles, sessionLock)
+	}
+	command.ExtraFiles = extraFiles
 	command.Stdin = nil
 	command.Stdout = nil
 	command.Stderr = nil

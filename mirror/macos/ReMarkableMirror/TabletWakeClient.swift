@@ -126,18 +126,12 @@ final class TabletWakeCancellationSignal: Sendable {
     }
 
     func cancel() {
-        let action = state.withLock { state -> (Bool, DispatchSemaphore?) in
-            let shouldSignal = !state.isCancelled
+        let shouldSignal = state.withLock { state -> Bool in
+            let firstCancel = !state.isCancelled
             state.isCancelled = true
-            guard state.sensitiveOperationCount > 0 else {
-                return (shouldSignal, nil)
-            }
-            let waiter = DispatchSemaphore(value: 0)
-            state.cancellationWaiters.append(waiter)
-            return (shouldSignal, waiter)
+            return firstCancel
         }
-        action.1?.wait()
-        guard action.0 else { return }
+        guard shouldSignal else { return }
 
         var byte: UInt8 = 1
         while true {

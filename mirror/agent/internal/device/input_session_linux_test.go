@@ -144,3 +144,47 @@ func TestLinuxDeviceNumbersDecodeInputDevice(t *testing.T) {
 		t.Fatalf("minor = %d, want 66", minor)
 	}
 }
+
+func TestManagedInputSessionPrepareFailsResetBeforeStoppingXochitl(t *testing.T) {
+	session := &managedInputSession{markerPath: "/dev/input/event2"}
+	stopped := false
+	watchdogStarted := false
+	err := session.prepareWith(
+		func() error { return codedError{code: "xochitl_restart_budget_reset_failed"} },
+		func() (filesFallbackClaim, error) {
+			t.Fatal("claimFallback should not run after reset failure")
+			return filesFallbackClaim{}, nil
+		},
+		func(bool) error {
+			watchdogStarted = true
+			return nil
+		},
+		func() error { return nil },
+		func() error {
+			stopped = true
+			return nil
+		},
+		func() error { return nil },
+		func() error { return nil },
+		func() error { return nil },
+		func(filesFallbackClaim) error { return nil },
+		func() error { return nil },
+		func() error { return nil },
+		func() string { return "" },
+	)
+	if ErrorCode(err) != "xochitl_restart_budget_reset_failed" {
+		t.Fatalf("Prepare error = %v (code %q), want xochitl_restart_budget_reset_failed", err, ErrorCode(err))
+	}
+	if stopped {
+		t.Fatal("xochitl.service was stopped despite reset-failed failure")
+	}
+	if watchdogStarted {
+		t.Fatal("watchdog started despite reset-failed failure")
+	}
+	if session.handoffStarted {
+		t.Fatal("handoffStarted was marked true despite reset-failed failure")
+	}
+	if closeErr := session.Close(); closeErr != nil {
+		t.Fatalf("Close after aborted Prepare returned %v, want nil", closeErr)
+	}
+}

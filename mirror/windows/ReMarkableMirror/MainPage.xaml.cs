@@ -331,6 +331,7 @@ public sealed partial class MainPage : Page
         _pageIsLoaded = false;
         _toastTimer.Stop();
         DisposeFilesPaneAnimation();
+        _walkthroughBackupCancellation?.Cancel();
         _tabletSetupCancellation?.Cancel();
         if (_tabletSetupTask is { } tabletSetupTask)
         {
@@ -1334,7 +1335,7 @@ public sealed partial class MainPage : Page
                 Windows.UI.Color.FromArgb(255, 224, 92, 92),
                 false,
                 false,
-                false),
+                true),
             MirrorConnectionState.Preparing => (
                 "Connecting",
                 "Preparing your reMarkable",
@@ -1414,7 +1415,7 @@ public sealed partial class MainPage : Page
                 Windows.UI.Color.FromArgb(255, 224, 92, 92),
                 false,
                 false,
-                false),
+                true),
             _ => (
                 "Offline",
                 "Connect to your reMarkable",
@@ -1509,6 +1510,11 @@ public sealed partial class MainPage : Page
         TabletSetupNewTabletButton.Visibility =
             state is MirrorConnectionState.SetupNeedsAttention &&
             _lastTabletSetupStatus is TabletSetupStatus.HostIdentityRejected
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        TabletSetupOptionalFeaturesButton.Visibility =
+            state is MirrorConnectionState.SetupNeedsAttention &&
+            _lastTabletSetupStatus is TabletSetupStatus.OpenSshUnavailable
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
@@ -1633,40 +1639,27 @@ public sealed partial class MainPage : Page
     private static readonly TabletWalkthroughStep[] TabletWalkthroughSteps =
     [
         new(
-            "Back up your tablet",
-            "Mirror copies every document to this PC before the reset erases them.",
-            "1. On the tablet, turn on Settings > Storage > USB web interface.\n" +
-            "2. Connect the tablet to this PC with a USB-C cable.\n" +
-            "3. Click Back Up Tablet."),
+            "Back up your tablet first",
+            "Turning on Developer Mode factory-resets the tablet. Back up your notebooks to this PC before starting.",
+            "1. On the tablet: Settings > Storage > USB web interface (on).\n" +
+            "2. Plug in a data-capable USB-C cable, then click Back Up Tablet."),
         new(
-            "Enable Developer Mode",
-            "On the tablet, open Settings > General > Software > Advanced and " +
-            "turn on Developer Mode. This factory-resets the tablet."),
+            "Enable Developer Mode & USB interface",
+            "Prepare the tablet once so this PC can verify and pair safely:",
+            "1. Settings > General > Software > Advanced > Developer Mode (on).\n" +
+            "2. After it restarts, sign in and reconnect Wi-Fi.\n" +
+            "3. Unlock the tablet screen once so USB-C data becomes active.\n" +
+            "4. Turn Settings > Storage > USB web interface back on."),
         new(
-            "Set the tablet up again",
-            "Sign in, reconnect Wi-Fi, and wait for your documents to restore. " +
-            "Skip any software update it offers for now."),
-        new(
-            "Unlock it once",
-            "After the tablet restarts, unlock it one time so USB-C data is available."),
-        new(
-            "Turn on the USB web interface",
-            "On the tablet, turn Settings > Storage > USB web interface back on. " +
-            "The reset switched it off."),
-        new(
-            "Find the one-time password",
-            "It is shown under Settings > General > Help > About > Copyrights " +
-            "and Licenses. Mirror asks for it once and never saves it."),
-        new(
-            "Connect USB-C",
-            "Plug the tablet directly into this PC with a data-capable USB-C " +
-            "cable. Wake it and unlock it, then start setup. If the tablet was " +
-            "set up before, Mirror verifies it and reinstalls nothing."),
+            "Connect USB-C and pair",
+            "Keep the unlocked tablet connected directly via USB-C. You’ll need the one-time password under Settings > General > Help > About > Copyrights and Licenses.",
+            "• If this tablet was already set up earlier, Mirror verifies it and skips reinstalling."),
     ];
 
     private int _walkthroughStepIndex;
     private bool _walkthroughBackupRunning;
     private bool _walkthroughBackupFinished;
+    private CancellationTokenSource? _walkthroughBackupCancellation;
 
     private void RefreshWalkthrough()
     {
@@ -1697,11 +1690,14 @@ public sealed partial class MainPage : Page
             : Visibility.Collapsed;
         WalkthroughBackButton.IsEnabled = !_walkthroughBackupRunning;
         var showBackupActions = isBackupStep && !_walkthroughBackupFinished;
-        WalkthroughBackupButton.Visibility = showBackupActions
+        WalkthroughBackupButton.Visibility = showBackupActions && !_walkthroughBackupRunning
             ? Visibility.Visible
             : Visibility.Collapsed;
         WalkthroughBackupButton.IsEnabled = !_walkthroughBackupRunning;
-        WalkthroughSkipBackupButton.Visibility = showBackupActions
+        WalkthroughCancelBackupButton.Visibility = showBackupActions && _walkthroughBackupRunning
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        WalkthroughSkipBackupButton.Visibility = showBackupActions && !_walkthroughBackupRunning
             ? Visibility.Visible
             : Visibility.Collapsed;
         WalkthroughSkipBackupButton.IsEnabled = !_walkthroughBackupRunning;
@@ -1757,6 +1753,8 @@ public sealed partial class MainPage : Page
             return;
         }
         _walkthroughBackupRunning = true;
+        using var cancellation = new CancellationTokenSource();
+        _walkthroughBackupCancellation = cancellation;
         WalkthroughBackupStatus.Text = "Checking the tablet…";
         RefreshWalkthrough();
         _diagnostics.Record("backup", "Tablet backup requested");
@@ -1768,12 +1766,17 @@ public sealed partial class MainPage : Page
                     $"Backing up {update.Completed} of {update.Total}…");
             var result = await backup.BackUpAllDocumentsAsync(
                 progress,
-                CancellationToken.None);
+                cancellation.Token);
             _walkthroughBackupFinished = true;
             WalkthroughBackupStatus.Text = result.Count == 1
                 ? $"Backed up 1 document to {result.Destination}."
                 : $"Backed up {result.Count} documents to {result.Destination}.";
             _diagnostics.Record("backup", $"Backed up {result.Count} documents");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            WalkthroughBackupStatus.Text = string.Empty;
+            _diagnostics.Record("backup", "Tablet backup cancelled");
         }
         catch (TabletBackupException exception)
         {
@@ -1782,8 +1785,30 @@ public sealed partial class MainPage : Page
         }
         finally
         {
+            if (ReferenceEquals(_walkthroughBackupCancellation, cancellation))
+            {
+                _walkthroughBackupCancellation = null;
+            }
             _walkthroughBackupRunning = false;
             RefreshWalkthrough();
+        }
+    }
+
+    private void WalkthroughCancelBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        _walkthroughBackupCancellation?.Cancel();
+    }
+
+    private async void TabletSetupOptionalFeaturesButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _ = await Windows.System.Launcher.LaunchUriAsync(
+                new Uri("ms-settings:optionalfeatures"));
+        }
+        catch (Exception exception)
+        {
+            _diagnostics.Record("setup", $"Open Optional Features failed: {exception.GetType().Name}");
         }
     }
 

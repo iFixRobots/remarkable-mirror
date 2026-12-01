@@ -79,21 +79,42 @@ final class TabletFramePresentation: NSObject, MTKViewDelegate {
             payloadByteCount: update.payload.count
         )
 
-        let region = MTLRegionMake2D(
-            update.x,
-            update.y,
-            update.width,
-            update.height
-        )
-        update.payload.withUnsafeBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else { return }
-            texture.replace(
-                region: region,
-                mipmapLevel: 0,
-                withBytes: baseAddress,
-                bytesPerRow: update.width * RMM1Protocol.bytesPerPixel
-            )
+        let bytesPerRow = update.width * RMM1Protocol.bytesPerPixel
+        let payloadCount = update.payload.count
+        guard payloadCount > 0,
+              let stagingBuffer = update.payload.withUnsafeBytes({ bytes -> (any MTLBuffer)? in
+                  guard let baseAddress = bytes.baseAddress else { return nil }
+                  return device.makeBuffer(
+                      bytes: baseAddress,
+                      length: payloadCount,
+                      options: .storageModeShared
+                  )
+              }),
+              let commandBuffer = commandQueue.makeCommandBuffer(),
+              let blitEncoder = commandBuffer.makeBlitCommandEncoder() else {
+            return
         }
+
+        // Upload dirty regions through the serial command queue so every GPU
+        // read in draw(in:) stays strictly ordered with texture mutations.
+        commandBuffer.label = "Upload tablet frame region"
+        blitEncoder.copy(
+            from: stagingBuffer,
+            sourceOffset: 0,
+            sourceBytesPerRow: bytesPerRow,
+            sourceBytesPerImage: payloadCount,
+            sourceSize: MTLSize(
+                width: update.width,
+                height: update.height,
+                depth: 1
+            ),
+            to: texture,
+            destinationSlice: 0,
+            destinationLevel: 0,
+            destinationOrigin: MTLOrigin(x: update.x, y: update.y, z: 0)
+        )
+        blitEncoder.endEncoding()
+        commandBuffer.commit()
 
         latestSequence = update.sequence
         hasFrame = true
@@ -119,6 +140,13 @@ final class TabletFramePresentation: NSObject, MTKViewDelegate {
     func snapshot() throws -> TabletFrameSnapshot {
         guard hasFrame else {
             throw TabletFramePresentationError.snapshotUnavailable
+        }
+
+        // Flush any queued GPU blits before reading back the shared texture.
+        if let fenceBuffer = commandQueue.makeCommandBuffer() {
+            fenceBuffer.label = "Flush tablet snapshot"
+            fenceBuffer.commit()
+            fenceBuffer.waitUntilCompleted()
         }
 
         var bgra = Data(count: RMM1Protocol.frameByteCount)
@@ -224,8 +252,7 @@ final class TabletFramePresentation: NSObject, MTKViewDelegate {
         }
         encoder.endEncoding()
         commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        return commandBuffer.status == .completed
+        return true
     }
 }
 

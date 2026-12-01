@@ -27,16 +27,17 @@ struct WindowLayout: Equatable, Sendable {
     }
 
     func initialFrame(in visibleFrame: CGRect) -> CGRect {
+        let height = min(outerHeight, max(480, floor(visibleFrame.height - 24)))
         let preferredX = visibleFrame.midX - (expandedWidth / 2)
         let minimumX = visibleFrame.minX + 16
         let maximumX = max(minimumX, visibleFrame.maxX - expandedWidth - 16)
         let x = min(max(preferredX, minimumX), maximumX)
-        let preferredY = visibleFrame.midY - (outerHeight / 2)
-        let minimumY = visibleFrame.minY + 16
-        let maximumY = max(minimumY, visibleFrame.maxY - outerHeight - 16)
+        let preferredY = visibleFrame.midY - (height / 2)
+        let minimumY = visibleFrame.minY + 12
+        let maximumY = max(minimumY, visibleFrame.maxY - height - 12)
         let y = min(max(preferredY, minimumY), maximumY)
 
-        return CGRect(x: x, y: y, width: compactWidth, height: outerHeight)
+        return CGRect(x: x, y: y, width: compactWidth, height: height)
     }
 
     func frame(

@@ -61,7 +61,22 @@
 		Q31000000000000000000001 /* TabletPairingFinalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = Q32000000000000000000001 /* TabletPairingFinalizer.swift */; };
 		R31000000000000000000001 /* ConnectionMonitorPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = R32000000000000000000001 /* ConnectionMonitorPolicy.swift */; };
 		B10000000000000000000001 /* TabletPrerequisiteInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* TabletPrerequisiteInstaller.swift */; };
+		C10000000000000000000001 /* DebugMockTabletHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* DebugMockTabletHarness.swift */; };
+		C10000000000000000000002 /* DeviceProfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000002 /* DeviceProfileTests.swift */; };
+		C10000000000000000000003 /* TabletInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000003 /* TabletInputTests.swift */; };
+		C10000000000000000000004 /* BackupAndFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000004 /* BackupAndFilesTests.swift */; };
+		C10000000000000000000005 /* PairingAndPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000005 /* PairingAndPresentationTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C30000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A40000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000001;
+			remoteInfo = ReMarkableMirror;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		A20000000000000000000001 /* ReMarkableMirrorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReMarkableMirrorApp.swift; sourceTree = "<group>"; };
@@ -121,10 +136,23 @@
 		R32000000000000000000001 /* ConnectionMonitorPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionMonitorPolicy.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* TabletPrerequisiteInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletPrerequisiteInstaller.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* BundleTabletPrerequisites.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = BundleTabletPrerequisites.sh; sourceTree = SOURCE_ROOT; };
+		C20000000000000000000001 /* DebugMockTabletHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugMockTabletHarness.swift; sourceTree = "<group>"; };
+		C20000000000000000000002 /* DeviceProfileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceProfileTests.swift; sourceTree = "<group>"; };
+		C20000000000000000000003 /* TabletInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletInputTests.swift; sourceTree = "<group>"; };
+		C20000000000000000000004 /* BackupAndFilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupAndFilesTests.swift; sourceTree = "<group>"; };
+		C20000000000000000000005 /* PairingAndPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingAndPresentationTests.swift; sourceTree = "<group>"; };
+		C2000000000000000000000F /* ReMarkableMirrorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ReMarkableMirrorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A60000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C60000000000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -139,6 +167,7 @@
 			children = (
 				B20000000000000000000002 /* BundleTabletPrerequisites.sh */,
 				A70000000000000000000002 /* ReMarkableMirror */,
+				C70000000000000000000001 /* ReMarkableMirrorTests */,
 				A70000000000000000000004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -199,16 +228,29 @@
 				Q32000000000000000000001 /* TabletPairingFinalizer.swift */,
 				R32000000000000000000001 /* ConnectionMonitorPolicy.swift */,
 				B20000000000000000000001 /* TabletPrerequisiteInstaller.swift */,
+				C20000000000000000000001 /* DebugMockTabletHarness.swift */,
 				A20000000000000000000011 /* Assets.xcassets */,
 				A2000000000000000000000E /* Info.plist */,
 			);
 			path = ReMarkableMirror;
 			sourceTree = "<group>";
 		};
+		C70000000000000000000001 /* ReMarkableMirrorTests */ = {
+			isa = PBXGroup;
+			children = (
+				C20000000000000000000002 /* DeviceProfileTests.swift */,
+				C20000000000000000000003 /* TabletInputTests.swift */,
+				C20000000000000000000004 /* BackupAndFilesTests.swift */,
+				C20000000000000000000005 /* PairingAndPresentationTests.swift */,
+			);
+			path = ReMarkableMirrorTests;
+			sourceTree = "<group>";
+		};
 		A70000000000000000000004 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				A2000000000000000000000F /* reMarkable Mirror.app */,
+				C2000000000000000000000F /* ReMarkableMirrorTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -234,6 +276,23 @@
 			productReference = A2000000000000000000000F /* reMarkable Mirror.app */;
 			productType = "com.apple.product-type.application";
 		};
+		C50000000000000000000001 /* ReMarkableMirrorTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C80000000000000000000001 /* Build configuration list for PBXNativeTarget "ReMarkableMirrorTests" */;
+			buildPhases = (
+				C90000000000000000000001 /* Sources */,
+				C60000000000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C40000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = ReMarkableMirrorTests;
+			productName = ReMarkableMirrorTests;
+			productReference = C2000000000000000000000F /* ReMarkableMirrorTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -246,6 +305,10 @@
 				TargetAttributes = {
 					A50000000000000000000001 = {
 						CreatedOnToolsVersion = 26.6;
+					};
+					C50000000000000000000001 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = A50000000000000000000001;
 					};
 				};
 			};
@@ -263,6 +326,7 @@
 			projectRoot = "";
 			targets = (
 				A50000000000000000000001 /* ReMarkableMirror */,
+				C50000000000000000000001 /* ReMarkableMirrorTests */,
 			);
 		};
 /* End PBXProject section */
@@ -359,10 +423,30 @@
 				Q31000000000000000000001 /* TabletPairingFinalizer.swift in Sources */,
 				R31000000000000000000001 /* ConnectionMonitorPolicy.swift in Sources */,
 				B10000000000000000000001 /* TabletPrerequisiteInstaller.swift in Sources */,
+				C10000000000000000000001 /* DebugMockTabletHarness.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C90000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C10000000000000000000002 /* DeviceProfileTests.swift in Sources */,
+				C10000000000000000000003 /* TabletInputTests.swift in Sources */,
+				C10000000000000000000004 /* BackupAndFilesTests.swift in Sources */,
+				C10000000000000000000005 /* PairingAndPresentationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C40000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000001 /* ReMarkableMirror */;
+			targetProxy = C30000000000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		AC0000000000000000000001 /* Debug */ = {
@@ -418,6 +502,7 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ReMarkableMirror/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
@@ -453,6 +538,46 @@
 			};
 			name = Release;
 		};
+		CC0000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 4;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.2.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ifixrobots.ReMarkableMirrorTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/reMarkable Mirror.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/reMarkable Mirror";
+			};
+			name = Debug;
+		};
+		CC0000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 4;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.2.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ifixrobots.ReMarkableMirrorTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/reMarkable Mirror.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/reMarkable Mirror";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -470,6 +595,15 @@
 			buildConfigurations = (
 				AC0000000000000000000003 /* Debug */,
 				AC0000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C80000000000000000000001 /* Build configuration list for PBXNativeTarget "ReMarkableMirrorTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CC0000000000000000000001 /* Debug */,
+				CC0000000000000000000002 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

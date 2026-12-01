@@ -9,8 +9,9 @@ the same connection again.
 ## USB does not create the direct tablet network
 
 First-time setup requires a verified direct USB connection. With the tablet
-connected through a data-capable USB-C cable, Windows should show
-`10.11.99.11/27` and the tablet should answer as `10.11.99.1`.
+connected through a data-capable USB-C cable, Windows should show a host address
+in `10.11.99.2`–`10.11.99.30` (typically `10.11.99.11/27`) and the tablet
+should answer as `10.11.99.1`.
 
 Check Windows:
 
@@ -179,9 +180,12 @@ files.
   package build; the Actions artifact holds the versioned installer ZIP inside
   the GitHub download — extract both layers before running `Install.cmd`.
 - Use the complete installer when you want a normal Windows installation. The
-  portable app carries the setup payload, but it does not install
-  Windows prerequisites, app registration, or the package certificate.
-- Use PowerShell 7.5 or newer.
+  portable app carries the setup payload and runs tablet setup natively once
+  Windows **OpenSSH Client** is enabled (if missing, click **Open Optional
+  Features…** on the Mirror setup card), but it does not install app
+  registration or the package certificate.
+- PowerShell 7.5 or newer is only needed when running standalone installer
+  (`Install.cmd`) or developer build/packaging scripts.
 - Keep the MSIX, certificate, dependency package, installer, and `components`
   directory together.
 - Do not mix files from different releases.

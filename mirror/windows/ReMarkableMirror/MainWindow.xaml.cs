@@ -50,7 +50,8 @@ public sealed partial class MainWindow : Window
         var workAreaHeightDip = display is null
             ? 972
             : display.WorkArea.Height / pixelsPerDip;
-        var desiredHeightDip = Math.Clamp(workAreaHeightDip - 72, 720, 1040);
+        var minHeightDip = Math.Min(720, Math.Max(480, workAreaHeightDip - 24));
+        var desiredHeightDip = Math.Clamp(workAreaHeightDip - 48, minHeightDip, 1040);
         var compactWidthDip = Math.Min(
             Math.Clamp(desiredHeightDip * 0.55, 570, 590),
             Math.Max(360, workAreaWidthDip - 48 - FilesPaneWidthDip));
@@ -126,7 +127,13 @@ public sealed partial class MainWindow : Window
         {
             if (RootFrame.Content is MainPage page)
             {
-                await page.ShutdownAsync();
+                try
+                {
+                    await page.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(12));
+                }
+                catch (TimeoutException)
+                {
+                }
             }
         }
         finally

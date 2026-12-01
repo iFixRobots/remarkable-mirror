@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -121,7 +122,11 @@ func writePNG(writer io.Writer, bgra []byte) error {
 }
 
 func queryFramebufferConfig(timeout time.Duration) (framebufferConfig, error) {
-	for _, path := range []string{xoviMessageInput, xoviMessageOutput} {
+	return queryFramebufferConfigPaths(xoviMessageInput, xoviMessageOutput, timeout)
+}
+
+func queryFramebufferConfigPaths(inputPath, outputPath string, timeout time.Duration) (framebufferConfig, error) {
+	for _, path := range []string{inputPath, outputPath} {
 		info, err := os.Stat(path)
 		if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 			return framebufferConfig{}, codedError{code: "broker_unavailable"}
@@ -130,14 +135,26 @@ func queryFramebufferConfig(timeout time.Duration) (framebufferConfig, error) {
 
 	resultChannel := make(chan fifoResult, 1)
 	readerStarted := make(chan struct{})
+	done := make(chan struct{})
+	var aborted atomic.Bool
+	deadline := time.Now().Add(timeout)
+
 	go func() {
+		defer close(done)
 		close(readerStarted)
-		file, err := os.Open(xoviMessageOutput)
+		if aborted.Load() {
+			return
+		}
+		file, err := os.Open(outputPath)
 		if err != nil {
 			resultChannel <- fifoResult{err: codedError{code: "broker_output_open_failed"}}
 			return
 		}
 		defer file.Close()
+		if aborted.Load() {
+			return
+		}
+		_ = file.SetReadDeadline(deadline)
 		data, err := io.ReadAll(io.LimitReader(file, 1025))
 		if err != nil {
 			resultChannel <- fifoResult{err: codedError{code: "broker_output_read_failed"}}
@@ -151,18 +168,42 @@ func queryFramebufferConfig(timeout time.Duration) (framebufferConfig, error) {
 	}()
 	<-readerStarted
 
-	inputFD, err := syscall.Open(xoviMessageInput, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+	abortReader := func() {
+		aborted.Store(true)
+		stopAt := time.Now().Add(200 * time.Millisecond)
+		for {
+			unblockFIFOReader(outputPath)
+			select {
+			case <-done:
+				return
+			case <-time.After(5 * time.Millisecond):
+				if !time.Now().Before(stopAt) {
+					return
+				}
+			}
+		}
+	}
+
+	inputFD, err := syscall.Open(inputPath, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		unblockFIFOReader()
+		abortReader()
 		return framebufferConfig{}, codedError{code: "broker_input_open_failed"}
 	}
-	input := os.NewFile(uintptr(inputFD), xoviMessageInput)
+	input := os.NewFile(uintptr(inputFD), inputPath)
 	_, writeErr := io.WriteString(input, framebufferQuery)
 	closeErr := input.Close()
 	if writeErr != nil || closeErr != nil {
-		unblockFIFOReader()
+		abortReader()
 		return framebufferConfig{}, codedError{code: "broker_input_write_failed"}
 	}
+
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		abortReader()
+		return framebufferConfig{}, codedError{code: "broker_timeout"}
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
 
 	select {
 	case result := <-resultChannel:
@@ -170,14 +211,14 @@ func queryFramebufferConfig(timeout time.Duration) (framebufferConfig, error) {
 			return framebufferConfig{}, result.err
 		}
 		return parseFramebufferConfig(result.value)
-	case <-time.After(timeout):
-		unblockFIFOReader()
+	case <-timer.C:
+		abortReader()
 		return framebufferConfig{}, codedError{code: "broker_timeout"}
 	}
 }
 
-func unblockFIFOReader() {
-	fd, err := syscall.Open(xoviMessageOutput, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+func unblockFIFOReader(outputPath string) {
+	fd, err := syscall.Open(outputPath, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err == nil {
 		_ = syscall.Close(fd)
 	}

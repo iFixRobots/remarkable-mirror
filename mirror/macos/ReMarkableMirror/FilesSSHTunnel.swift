@@ -55,7 +55,12 @@ struct FilesLoopbackListenerProbe: Sendable {
         let deadline = clock.now.advanced(by: timeout)
         while clock.now < deadline {
             try Task.checkCancellation()
-            if FilesLoopbackSocket.canConnect(to: port) {
+            let connected = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: FilesLoopbackSocket.canConnect(to: port))
+                }
+            }
+            if connected {
                 return
             }
             try await Task.sleep(for: .milliseconds(40))
@@ -197,7 +202,11 @@ actor FilesSSHTunnel {
         _ startup: Startup
     ) async throws -> FilesLoopbackEndpoint {
         do {
-            let started = try await startup.task.value
+            let started = try await withTaskCancellationHandler {
+                try await startup.task.value
+            } onCancel: {
+                startup.task.cancel()
+            }
             if self.startup?.id == startup.id {
                 activeForward = ActiveForward(
                     processID: started.processID,
@@ -209,8 +218,13 @@ actor FilesSSHTunnel {
         } catch {
             if self.startup?.id == startup.id {
                 self.startup = nil
-                startupFailed = true
-                failedProcessID = (error as? ForwardFailure)?.processID
+                if error is CancellationError {
+                    startupFailed = false
+                    failedProcessID = nil
+                } else {
+                    startupFailed = true
+                    failedProcessID = (error as? ForwardFailure)?.processID
+                }
             }
             if let failure = error as? ForwardFailure {
                 switch failure.reason {
@@ -279,6 +293,7 @@ actor FilesSSHTunnel {
                     endpoint: FilesLoopbackEndpoint(port: port)
                 )
             } catch is CancellationError {
+                try? await processRegistry.terminatePersistent(processID)
                 throw ForwardFailure(
                     reason: .cancelled,
                     processID: processID
@@ -289,6 +304,7 @@ actor FilesSSHTunnel {
                     continue
                 }
                 if isRunning {
+                    try? await processRegistry.terminatePersistent(processID)
                     throw ForwardFailure(
                         reason: .listenerUnavailable,
                         processID: processID

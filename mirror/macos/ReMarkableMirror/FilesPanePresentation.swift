@@ -166,7 +166,18 @@ struct FilesPaneExportDestinationPicker {
                 UTType(filenameExtension: "rmdoc") ?? .data,
             ]
         }
-        return panel.runModal() == .OK ? panel.url : nil
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            return await withCheckedContinuation { continuation in
+                panel.beginSheetModal(for: window) { response in
+                    continuation.resume(returning: response == .OK ? panel.url : nil)
+                }
+            }
+        }
+        return await withCheckedContinuation { continuation in
+            panel.begin { response in
+                continuation.resume(returning: response == .OK ? panel.url : nil)
+            }
+        }
     }
 }
 
@@ -521,7 +532,9 @@ final class FilesPanePresentation {
         if let filesError = error as? FilesTransferError {
             if filesError.failure == .connection {
                 let failedServiceID = service?.id
+                let message = filesError.userFacingMessage
                 applyDisconnectedState()
+                publishNotice(message, severity: .error)
                 if let failedServiceID {
                     reportConnectionFailure?(failedServiceID)
                 }
